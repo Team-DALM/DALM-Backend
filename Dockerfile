@@ -8,11 +8,11 @@ WORKDIR /app
 
 RUN addgroup --system dalm && adduser --system --ingroup dalm dalm
 
-COPY pyproject.toml README.md ./
+COPY --chmod=644 pyproject.toml README.md ./
 COPY app ./app
 COPY scripts ./scripts
-COPY alembic.ini ./
-COPY alembic ./alembic
+COPY --chmod=644 alembic.ini ./
+COPY --chmod=755 alembic ./alembic
 
 RUN pip install --upgrade pip && pip install .
 

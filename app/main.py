@@ -53,6 +53,7 @@ from app.photo_storage import (
     UnconfiguredPhotoStorage,
 )
 from app.photo_upload import process_photo
+from app.push import push_credentials, run_push_delivery
 from app.repositories import (
     HomeRepository,
     MatchDetailRow,
@@ -177,9 +178,17 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.database = resolved_database
         app.state.cache = resolved_cache
+        credentials = push_credentials()
+        push_task = (
+            asyncio.create_task(run_push_delivery(resolved_database, credentials))
+            if credentials else None
+        )
         try:
             yield
         finally:
+            if push_task:
+                push_task.cancel()
+                await asyncio.gather(push_task, return_exceptions=True)
             await asyncio.gather(
                 resolved_database.close(),
                 resolved_cache.close(),
@@ -766,7 +775,7 @@ def create_app(
         verify_internal_key(internal_key)
         payload = body.model_dump(exclude={"worker_id"})
         embedding = PhotoEmbeddingData(**{key: tuple(value) if key not in {
-            "labels", "model_name", "model_version"
+            "ai_title", "labels", "model_name", "model_version"
         } else value for key, value in payload.items()})
         job = await PhotoEmbeddingJobRepository(session).apply_result(
             job_id, worker_id=body.worker_id, embedding=embedding

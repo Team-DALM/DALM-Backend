@@ -83,6 +83,9 @@ class PhotoEmbeddingJobRepository:
             index_elements=[PhotoEmbedding.photo_id], set_=values
         )
         await self._session.execute(statement)
+        if embedding.ai_title is not None:
+            photo = await self._session.get(Photo, job.photo_id)
+            photo.ai_title = embedding.ai_title
         job.status = "COMPLETED"
         job.worker_id = None
         job.completed_at = datetime.now(UTC)

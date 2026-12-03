@@ -577,6 +577,7 @@ class UpdateNotificationSettingsRequest(BaseModel):
 
 
 class PhotoEmbeddingResultRequest(BaseModel):
+    ai_title: str | None = Field(default=None, max_length=100, description="AI가 생성한 사진 제목")
     worker_id: str = Field(min_length=1, max_length=100, description="작업자 식별자")
     scene: list[float] = Field(min_length=1, description="장면 임베딩")
     object_action: list[float] = Field(min_length=1, description="객체·행동 임베딩")

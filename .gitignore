@@ -13,3 +13,5 @@ node_modules/
 .deploy.lock
 .deployed-sha
 deploy/aws/postgres/secrets/
+/tmp/pdfs/
+/output/

@@ -27,11 +27,26 @@ async def run_push_delivery(database: Database, credentials_json: str) -> None:
     import firebase_admin
     from firebase_admin import credentials, exceptions, messaging
 
-    firebase = firebase_admin.initialize_app(
-        credentials.Certificate(json.loads(credentials_json)),
-        {"httpTimeout": 10},
-        name="dalm-push",
-    )
+    config = json.loads(credentials_json)
+    options = {"httpTimeout": 10}
+    if config.get("type") == "external_account":
+        from google.auth import load_credentials_from_dict
+
+        project_id = os.environ["DALM_FCM_PROJECT_ID"]
+        google_credentials, _ = load_credentials_from_dict(
+            config, scopes=["https://www.googleapis.com/auth/firebase.messaging"]
+        )
+
+        class FederatedCredentials(credentials.Base):
+            def get_credential(self):
+                return google_credentials
+
+        credential = FederatedCredentials()
+        options["projectId"] = project_id
+    else:
+        credential = credentials.Certificate(config)
+
+    firebase = firebase_admin.initialize_app(credential, options, name="dalm-push")
     try:
         while True:
             try:

@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO
 from types import SimpleNamespace
@@ -130,7 +131,7 @@ def test_create_photo_uploads_private_object_and_creates_validating_row():
     assert repository.created["checksum"]
 
 
-def test_create_photo_deletes_object_when_database_write_fails():
+def test_create_photo_deletes_object_when_database_write_fails(caplog):
     repository = FakeRepository()
     repository.failure = ApiError(409, "TODAY_PHOTO_ALREADY_EXISTS", "이미 있습니다.")
     storage = FakeStorage()
@@ -138,12 +139,34 @@ def test_create_photo_deletes_object_when_database_write_fails():
 
     response = client.post(
         "/v1/photos",
-        headers=auth(token),
+        headers={**auth(token), "X-Request-ID": "photo-conflict"},
         files={"image": ("moment.jpg", image_bytes(), "image/jpeg")},
     )
 
     assert response.status_code == 409
+    assert response.json()["error"]["code"] == "TODAY_PHOTO_ALREADY_EXISTS"
+    assert "status=409 code=TODAY_PHOTO_ALREADY_EXISTS request_id='photo-conflict'" in caplog.text
     assert storage.deleted == [storage.uploaded[0]]
+
+
+def test_create_photo_reports_size_limit_and_logs_error_code(caplog):
+    client, token, _, storage = make_client(settings=replace(SETTINGS, photo_max_bytes=128))
+
+    response = client.post(
+        "/v1/photos",
+        headers={**auth(token), "X-Request-ID": "photo-too-large"},
+        files={"image": ("moment.jpg", image_bytes(), "image/jpeg")},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["error"] == {
+        "code": "IMAGE_TOO_LARGE",
+        "message": "사진 파일은 128바이트 이하여야 합니다. 크기를 줄여 다시 등록해 주세요.",
+        "request_id": "photo-too-large",
+    }
+    assert response.headers["X-Request-ID"] == "photo-too-large"
+    assert "status=413 code=IMAGE_TOO_LARGE request_id='photo-too-large'" in caplog.text
+    assert storage.uploaded is None
 
 
 def test_create_photo_rejects_wrong_ratio_before_upload():

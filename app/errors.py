@@ -1,8 +1,11 @@
+import logging
 from uuid import uuid4
 
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+logger = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
@@ -20,6 +23,13 @@ def _error_response(
     message: str,
 ) -> JSONResponse:
     request_id = request.headers.get("X-Request-ID") or str(uuid4())
+    if request.method == "POST" and request.url.path == "/v1/photos":
+        logger.warning(
+            "Photo registration failed: status=%s code=%s request_id=%r",
+            status_code,
+            code,
+            request_id[:128],
+        )
     return JSONResponse(
         status_code=status_code,
         content={

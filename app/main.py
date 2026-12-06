@@ -613,6 +613,10 @@ def create_app(
         status_code=status.HTTP_202_ACCEPTED,
         tags=["Photos"],
         summary="오늘 사진 등록",
+        responses={
+            409: {"description": "온보딩 미완료, 오늘 사진 존재, 중복 사진 또는 등록 충돌"},
+            413: {"description": "사진 파일 크기 제한 초과 (IMAGE_TOO_LARGE)"},
+        },
         description=(
             "4:5 사진을 검증하고 EXIF 정보를 제거한 뒤 비공개 저장소에 저장합니다. "
             "등록 직후 상태는 VALIDATING이며, mock 즉시 검증 모드에서는 SEARCHING입니다."

@@ -96,6 +96,10 @@ docker compose logs --tail=100 api
 EBS 단일 서버 장애에 대비해 Redis와 DB의 외부 백업/복원 점검을 운영 일정에 포함합니다.
 `docker compose down -v`는 운영 데이터 볼륨을 삭제하므로 사용하지 않습니다.
 
+사진 파일의 기본 제한은 30 MiB이고 Nginx는 multipart 요청 본문을 32 MiB까지 받습니다.
+운영 `.env`에 `DALM_PHOTO_MAX_BYTES`가 이미 설정되어 있으면 그 값이 우선하므로
+30 MiB를 적용하려면 해당 설정을 제거하거나 `31457280`으로 변경한 뒤 배포합니다.
+
 ## 6. 전환 조건과 되돌리기
 
 다음 항목을 확인한 뒤 Flutter API_BASE_URL을 HTTP 진입점으로 전환합니다.

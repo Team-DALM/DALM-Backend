@@ -258,7 +258,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/CreatePhotoResponse'
         '409':
-          description: 오늘 활성 사진이 이미 존재함
+          description: 온보딩 미완료, 오늘 사진 존재, 중복 사진 또는 등록 충돌
           content:
             application/json:
               schema:

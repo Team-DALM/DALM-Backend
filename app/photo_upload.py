@@ -28,7 +28,11 @@ def process_photo(
     min_height: int,
 ) -> ProcessedPhoto:
     if len(content) > max_bytes:
-        raise ApiError(413, "IMAGE_TOO_LARGE", "사진 파일 크기가 허용 범위를 초과했습니다.")
+        mib = 1024 * 1024
+        limit = f"{max_bytes // mib} MiB" if max_bytes % mib == 0 else f"{max_bytes:,}바이트"
+        raise ApiError(
+            413, "IMAGE_TOO_LARGE", f"사진 파일은 {limit} 이하여야 합니다. 크기를 줄여 다시 등록해 주세요."
+        )
     if content_type not in SUPPORTED_CONTENT_TYPES:
         raise ApiError(
             415, "UNSUPPORTED_IMAGE_FORMAT", "JPEG, PNG 또는 WEBP 사진만 등록할 수 있습니다."

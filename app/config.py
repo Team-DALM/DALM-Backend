@@ -1,6 +1,8 @@
 import os
 from dataclasses import dataclass
 
+DEFAULT_PHOTO_MAX_BYTES = 30 * 1024 * 1024
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -18,7 +20,7 @@ class Settings:
     jwt_algorithm: str = "HS256"
     s3_bucket: str | None = None
     aws_region: str = "ap-northeast-2"
-    photo_max_bytes: int = 10 * 1024 * 1024
+    photo_max_bytes: int = DEFAULT_PHOTO_MAX_BYTES
     photo_min_width: int = 800
     photo_min_height: int = 1000
     photo_signed_url_ttl_seconds: int = 900
@@ -57,7 +59,7 @@ class Settings:
             refresh_token_ttl_seconds=int(os.getenv("DALM_REFRESH_TOKEN_TTL_SECONDS", "2592000")),
             s3_bucket=os.getenv("DALM_S3_BUCKET") or None,
             aws_region=os.getenv("AWS_DEFAULT_REGION", "ap-northeast-2"),
-            photo_max_bytes=int(os.getenv("DALM_PHOTO_MAX_BYTES", str(10 * 1024 * 1024))),
+            photo_max_bytes=int(os.getenv("DALM_PHOTO_MAX_BYTES", str(DEFAULT_PHOTO_MAX_BYTES))),
             photo_min_width=int(os.getenv("DALM_PHOTO_MIN_WIDTH", "800")),
             photo_min_height=int(os.getenv("DALM_PHOTO_MIN_HEIGHT", "1000")),
             photo_signed_url_ttl_seconds=int(os.getenv("DALM_PHOTO_SIGNED_URL_TTL_SECONDS", "900")),

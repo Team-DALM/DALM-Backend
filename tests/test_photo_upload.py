@@ -149,6 +149,16 @@ def test_create_photo_deletes_object_when_database_write_fails(caplog):
     assert storage.deleted == [storage.uploaded[0]]
 
 
+def test_photo_size_defaults_to_30_mib_and_can_be_overridden(monkeypatch):
+    monkeypatch.setenv("DALM_JWT_SECRET", SETTINGS.jwt_secret)
+    monkeypatch.delenv("DALM_PHOTO_MAX_BYTES", raising=False)
+
+    assert SETTINGS.photo_max_bytes == Settings.from_env().photo_max_bytes == 30 * 1024 * 1024
+
+    monkeypatch.setenv("DALM_PHOTO_MAX_BYTES", "128")
+    assert Settings.from_env().photo_max_bytes == 128
+
+
 def test_create_photo_reports_size_limit_and_logs_error_code(caplog):
     client, token, _, storage = make_client(settings=replace(SETTINGS, photo_max_bytes=128))
 

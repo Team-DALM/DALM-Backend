@@ -94,6 +94,10 @@ class UserProfile(BaseModel):
     created_at: datetime = Field(description="사용자 가입 시각")
 
 
+class LoginProviderData(BaseModel):
+    provider: Literal["KAKAO", "APPLE"] = Field(description="계정에 연결된 소셜 로그인 제공자")
+
+
 class WithdrawRequest(BaseModel):
     """회원 탈퇴 확인 요청."""
 
@@ -452,6 +456,19 @@ class MatchDetailData(BaseModel):
         "WAITING_FOR_REPLY",
         "BLOCKED",
     ] = Field(description="현재 사용자의 엽서 발송 가능 상태")
+
+
+class MatchRating(StrEnum):
+    LIKE = "LIKE"
+    DISLIKE = "DISLIKE"
+
+
+class MatchRatingRequest(BaseModel):
+    rating: MatchRating = Field(description="매칭 평가 값 (좋아요 또는 싫어요)")
+
+
+class MatchRatingData(MatchRatingRequest):
+    match_id: UUID = Field(description="평가한 매칭의 고유 ID")
 
 
 class MatchVisibilityRequest(BaseModel):

@@ -6,7 +6,7 @@ import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
-from typing import Annotated, Protocol
+from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -80,9 +80,12 @@ from app.schemas import (
     HomePhotoSummary,
     HomeState,
     KakaoLoginRequest,
+    LoginProviderData,
     MatchDetailData,
     MatchedPhoto,
     MatchPartner,
+    MatchRatingData,
+    MatchRatingRequest,
     MatchVisibilityData,
     MatchVisibilityRequest,
     MomentListData,
@@ -419,6 +422,26 @@ def create_app(
         if user.onboarding_required:
             raise ApiError(409, "ONBOARDING_REQUIRED", "온보딩을 먼저 완료해주세요.")
         return ApiResponse(data=await user_profile(repository, user))
+
+    @app.get(
+        "/v1/users/me/login-provider",
+        response_model=ApiResponse[LoginProviderData],
+        tags=["Users"],
+        summary="내 로그인 제공자 조회",
+        description="현재 계정에 연결된 카카오 또는 애플 로그인 제공자를 조회합니다.",
+    )
+    async def get_my_login_provider(
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[UserRepository, Depends(get_user_repository)],
+    ) -> ApiResponse[LoginProviderData]:
+        user = await repository.get_by_id(authenticated_user_id(claims))
+        if user is None or user.status == "WITHDRAWN":
+            raise ApiError(404, "USER_NOT_FOUND", "사용자를 찾을 수 없습니다.")
+        if user.kakao_id:
+            return ApiResponse(data=LoginProviderData(provider="KAKAO"))
+        if user.apple_id:
+            return ApiResponse(data=LoginProviderData(provider="APPLE"))
+        raise ApiError(404, "LOGIN_PROVIDER_NOT_FOUND", "연결된 로그인 제공자가 없습니다.")
 
     @app.patch(
         "/v1/users/me",
@@ -937,7 +960,8 @@ def create_app(
         summary="상태별 순간 목록 조회",
         description=(
             "로그인 사용자의 순간을 전체·매칭 중·매칭 완료·만료·숨김 상태로 필터링하여 "
-            "커서 기반 페이지네이션으로 조회합니다."
+            "커서 기반 페이지네이션으로 조회합니다. month=current를 지정하면 한국 시간 기준 "
+            "이번 달 등록 사진과 상태별 집계만 반환합니다."
         ),
     )
     async def list_moments(
@@ -950,14 +974,19 @@ def create_app(
         exclude_today: bool = False,
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
+        month: Annotated[
+            Literal["current"] | None, Query(description="이번 달만 조회하려면 current")
+        ] = None,
     ) -> ApiResponse[MomentListData]:
         user_id = authenticated_user_id(claims)
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+        month_start = today.replace(day=1) if month == "current" else None
         photos = await repository.list_moments(
             user_id,
             status=photo_status,
             today=today,
             exclude_today=exclude_today,
+            month=month_start,
             size=size,
             cursor=decode_cursor(cursor),
         )
@@ -965,6 +994,7 @@ def create_app(
             user_id,
             today=today,
             exclude_today=exclude_today,
+            month=month_start,
         )
         has_next = len(photos) > size
         page = photos[:size]
@@ -1073,6 +1103,26 @@ def create_app(
         if row is None:
             raise ApiError(404, "MATCH_NOT_FOUND", "매칭을 찾을 수 없습니다.")
         return ApiResponse(data=match_detail_data(row))
+
+    @app.put(
+        "/v1/matches/{match_id}/rating",
+        response_model=ApiResponse[MatchRatingData],
+        tags=["Matches"],
+        summary="내 매칭 평가 저장",
+        description="본인이 참여한 매칭에 좋아요 또는 싫어요를 저장합니다. 재요청 시 내 평가를 갱신합니다.",
+    )
+    async def set_match_rating(
+        match_id: UUID,
+        request: MatchRatingRequest,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[HomeRepository, Depends(get_home_repository)],
+    ) -> ApiResponse[MatchRatingData]:
+        saved = await repository.set_match_rating(
+            authenticated_user_id(claims), match_id, request.rating.value
+        )
+        if not saved:
+            raise ApiError(404, "MATCH_NOT_FOUND", "매칭을 찾을 수 없습니다.")
+        return ApiResponse(data=MatchRatingData(match_id=match_id, rating=request.rating))
 
     @app.patch(
         "/v1/matches/{match_id}/visibility",

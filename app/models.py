@@ -191,7 +191,10 @@ class Match(Base):
 
 class MatchParticipant(Base):
     __tablename__ = "match_participants"
-    __table_args__ = (UniqueConstraint("photo_id"),)
+    __table_args__ = (
+        UniqueConstraint("photo_id"),
+        CheckConstraint("rating IN ('LIKE', 'DISLIKE')", name="match_participants_rating_check"),
+    )
 
     match_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), ForeignKey("matches.id"), primary_key=True
@@ -204,6 +207,8 @@ class MatchParticipant(Base):
     )
     viewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    rating: Mapped[str | None] = mapped_column(String(7))
 
 
 class Block(Base):

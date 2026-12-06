@@ -2,6 +2,7 @@ import asyncio
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 from sqlalchemy.dialects import postgresql
@@ -90,6 +91,7 @@ class FakeHomeRepository:
 
     async def count_moments(self, user_id, **kwargs):
         assert user_id == USER_ID
+        self.count_args = kwargs
         return MomentCounts(searching=3, matched=2, expired=3)
 
     async def get_next_unviewed_match(self, user_id, today):
@@ -103,6 +105,13 @@ class FakeHomeRepository:
     async def get_match_detail(self, user_id, match_id):
         assert user_id == USER_ID
         return self.match_detail
+
+    async def set_match_rating(self, user_id, match_id, rating):
+        assert user_id == USER_ID
+        if match_id != self.rateable_match_id:
+            return False
+        self.rating = rating
+        return True
 
     async def update_match_visibility(self, user_id, match_id, *, hidden):
         assert user_id == USER_ID
@@ -454,3 +463,37 @@ def test_legacy_rejected_photo_returns_reason_in_today_and_detail():
     assert today["can_register"] is True
     assert today["photo"]["rejection"] == expected
     assert detail["rejection"] == expected
+
+
+def test_current_month_applies_to_moment_list_and_counts() -> None:
+    repository = FakeHomeRepository()
+    client, token = make_client(repository)
+
+    response = client.get("/v1/moments?month=current", headers=auth(token))
+
+    assert response.status_code == 200
+    assert repository.list_args["month"] == repository.count_args["month"]
+    assert repository.list_args["month"] == datetime.now(ZoneInfo("Asia/Seoul")).date().replace(
+        day=1
+    )
+
+
+def test_match_rating_can_be_updated_only_for_a_participating_match() -> None:
+    repository = FakeHomeRepository()
+    repository.rateable_match_id = uuid4()
+    client, token = make_client(repository)
+    url = f"/v1/matches/{repository.rateable_match_id}/rating"
+
+    for rating in ("LIKE", "DISLIKE"):
+        response = client.put(url, headers=auth(token), json={"rating": rating})
+        assert response.status_code == 200
+        assert response.json()["data"] == {
+            "match_id": str(repository.rateable_match_id),
+            "rating": rating,
+        }
+        assert repository.rating == rating
+
+    assert client.put(url, headers=auth(token), json={"rating": "OTHER"}).status_code == 422
+    assert client.put(
+        f"/v1/matches/{uuid4()}/rating", headers=auth(token), json={"rating": "LIKE"}
+    ).status_code == 404

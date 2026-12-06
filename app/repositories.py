@@ -918,6 +918,16 @@ class HomeRepository:
         result = await self._session.execute(query)
         return list(result.scalars().all())
 
+    @staticmethod
+    def _filter_moment_month(query, month: date | None):
+        if month is None:
+            return query
+        next_month = (
+            date(month.year + 1, 1, 1) if month.month == 12
+            else date(month.year, month.month + 1, 1)
+        )
+        return query.where(Photo.registered_date >= month, Photo.registered_date < next_month)
+
     async def list_moments(
         self,
         user_id: UUID,
@@ -925,6 +935,7 @@ class HomeRepository:
         status: str,
         today: date,
         exclude_today: bool,
+        month: date | None = None,
         size: int,
         cursor: tuple[datetime, UUID] | None,
     ) -> list[MomentRow]:
@@ -982,6 +993,7 @@ class HomeRepository:
             query = query.where(Photo.status == status, participant.hidden_at.is_(None))
         else:
             query = query.where(participant.hidden_at.is_(None))
+        query = self._filter_moment_month(query, month)
         if exclude_today:
             query = query.where(Photo.registered_date != today)
         if cursor:
@@ -1022,6 +1034,7 @@ class HomeRepository:
         *,
         today: date,
         exclude_today: bool,
+        month: date | None = None,
     ) -> MomentCounts:
         participant = aliased(MatchParticipant)
         query = (
@@ -1041,6 +1054,7 @@ class HomeRepository:
                 participant.hidden_at.is_(None),
             )
         )
+        query = self._filter_moment_month(query, month)
         if exclude_today:
             query = query.where(Photo.registered_date != today)
         row = (await self._session.execute(query)).one()
@@ -1119,6 +1133,21 @@ class HomeRepository:
                 user_id=user_id,
             ),
         )
+
+    async def set_match_rating(self, user_id: UUID, match_id: UUID, rating: str) -> bool:
+        result = await self._session.execute(
+            update(MatchParticipant)
+            .where(
+                MatchParticipant.match_id == match_id,
+                MatchParticipant.user_id == user_id,
+            )
+            .values(rating=rating)
+            .returning(MatchParticipant.match_id)
+        )
+        if result.scalar_one_or_none() is None:
+            return False
+        await self._session.commit()
+        return True
 
     async def update_match_visibility(
         self, user_id: UUID, match_id: UUID, *, hidden: bool

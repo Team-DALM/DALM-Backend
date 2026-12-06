@@ -70,6 +70,14 @@ class FakeHomeRepository:
         self.list_args = kwargs
         return self.searching_photos
 
+    async def list_monthly_photo_features(self, user_id, month):
+        assert user_id == USER_ID
+        assert month == date(2026, 12, 1)
+        return [
+            (datetime(2026, 12, 1, 12, tzinfo=UTC), {"scene": ["창가", "창가"]}),
+            (datetime(2026, 12, 2, 12, tzinfo=UTC), {"source": ["mock"]}),
+        ]
+
     async def list_moments(self, user_id, **kwargs):
         assert user_id == USER_ID
         self.list_args = kwargs
@@ -484,7 +492,7 @@ def test_match_rating_can_be_updated_only_for_a_participating_match() -> None:
     client, token = make_client(repository)
     url = f"/v1/matches/{repository.rateable_match_id}/rating"
 
-    for rating in ("LIKE", "DISLIKE"):
+    for rating in ("LIKE", "SOMEWHAT_SIMILAR", "UNSURE", "DISLIKE"):
         response = client.put(url, headers=auth(token), json={"rating": rating})
         assert response.status_code == 200
         assert response.json()["data"] == {
@@ -497,3 +505,17 @@ def test_match_rating_can_be_updated_only_for_a_participating_match() -> None:
     assert client.put(
         f"/v1/matches/{uuid4()}/rating", headers=auth(token), json={"rating": "LIKE"}
     ).status_code == 404
+
+
+def test_monthly_summary_counts_actual_tags_and_seoul_hours() -> None:
+    client, token = make_client(FakeHomeRepository())
+    response = client.get("/v1/moments/monthly-summary?month=2026-12", headers=auth(token))
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "month": "2026-12",
+        "photo_count": 2,
+        "analyzed_photo_count": 1,
+        "registration_hours": {"21": 2},
+        "feature_counts": {"scene": {"창가": 1}},
+    }

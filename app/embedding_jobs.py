@@ -179,7 +179,15 @@ async def orchestrate_match(session: AsyncSession, photo_id: UUID) -> UUID | Non
         explanation = _explanation(item.scores)
         try:
             return await finalize_match(
-                SqlMatchFinalizationStore(session), photo_id, candidate.photo_id, explanation=explanation
+                SqlMatchFinalizationStore(session, similarity_scores={
+                    "scene": item.scores.scene,
+                    "composition": item.scores.composition,
+                    "color": item.scores.color,
+                    "mood": item.scores.mood,
+                }),
+                photo_id,
+                candidate.photo_id,
+                explanation=explanation,
             )
         except ApiError as exc:
             if exc.code not in {"MATCH_CANDIDATE_CHANGED", "USER_BLOCKED", "SEARCH_PERIOD_EXPIRED"}:

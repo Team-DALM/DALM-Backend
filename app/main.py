@@ -3,9 +3,10 @@ import base64
 import binascii
 import hmac
 import math
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -45,7 +46,7 @@ from app.errors import (
     request_validation_error_handler,
 )
 from app.kakao import KakaoClient
-from app.models import Notification
+from app.models import Notification, Report
 from app.photo_embeddings import PhotoEmbeddingData
 from app.photo_storage import (
     PhotoStorage,
@@ -90,6 +91,7 @@ from app.schemas import (
     MatchVisibilityRequest,
     MomentListData,
     MomentPhoto,
+    MonthlyMomentSummaryData,
     NotificationData,
     NotificationListData,
     NotificationSettingsData,
@@ -105,9 +107,13 @@ from app.schemas import (
     PostcardData,
     PostcardListData,
     PostcardUser,
+    PostcardVisibilityData,
+    PostcardVisibilityRequest,
     PublicUser,
     RefreshTokenRequest,
     ReportData,
+    ReportDetailData,
+    ReportListData,
     SendPostcardRequest,
     TodayPhoto,
     TodayPhotoData,
@@ -1032,6 +1038,56 @@ def create_app(
         )
 
     @app.get(
+        "/v1/moments/monthly-summary",
+        response_model=ApiResponse[MonthlyMomentSummaryData],
+        tags=["Moments"],
+        summary="월별 나의 시선 요약",
+        description="내 사진의 한국 시간 기준 등록 시간대와 저장된 이미지 특징 태그를 집계합니다.",
+    )
+    async def get_monthly_moment_summary(
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[HomeRepository, Depends(get_home_repository)],
+        month: Annotated[
+            str | None,
+            Query(
+                pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$",
+                description="조회 월 (YYYY-MM). 생략하면 이번 달",
+            ),
+        ] = None,
+    ) -> ApiResponse[MonthlyMomentSummaryData]:
+        timezone = ZoneInfo("Asia/Seoul")
+        try:
+            start = date.fromisoformat(f"{month}-01") if month else datetime.now(timezone).date()
+            start = start.replace(day=1)
+            if start == date.max.replace(day=1):
+                raise ValueError
+        except ValueError as exc:
+            raise ApiError(422, "INVALID_MONTH", "유효한 조회 월을 입력해주세요.") from exc
+
+        photos = await repository.list_monthly_photo_features(
+            authenticated_user_id(claims), start
+        )
+        hours: Counter[int] = Counter()
+        features: defaultdict[str, Counter[str]] = defaultdict(Counter)
+        analyzed = 0
+        for registered_at, labels in photos:
+            hours[registered_at.astimezone(timezone).hour] += 1
+            photo_features = {
+                feature: tags for feature, tags in (labels or {}).items()
+                if feature != "source" and tags
+            }
+            analyzed += bool(photo_features)
+            for feature, tags in photo_features.items():
+                features[feature].update(set(tags))
+        return ApiResponse(data=MonthlyMomentSummaryData(
+            month=start.isoformat()[:7],
+            photo_count=len(photos),
+            analyzed_photo_count=analyzed,
+            registration_hours=dict(hours),
+            feature_counts=dict(features),
+        ))
+
+    @app.get(
         "/v1/matches/unviewed/next",
         response_model=ApiResponse[UnviewedMatchData],
         tags=["Matches"],
@@ -1082,6 +1138,7 @@ def create_app(
             ),
             partner=MatchPartner(id=row.partner_id, nickname=row.partner_nickname),
             explanation=row.explanation,
+            similarity_scores=row.similarity_scores,
             matched_at=row.matched_at,
             hidden=row.hidden,
             postcard_permission=row.postcard_permission,
@@ -1109,7 +1166,7 @@ def create_app(
         response_model=ApiResponse[MatchRatingData],
         tags=["Matches"],
         summary="내 매칭 평가 저장",
-        description="본인이 참여한 매칭에 좋아요 또는 싫어요를 저장합니다. 재요청 시 내 평가를 갱신합니다.",
+        description="본인이 참여한 매칭의 유사도를 네 단계로 평가합니다. 재요청 시 내 평가를 갱신합니다.",
     )
     async def set_match_rating(
         match_id: UUID,
@@ -1144,6 +1201,16 @@ def create_app(
             raise ApiError(404, "MATCH_NOT_FOUND", "매칭을 찾을 수 없습니다.")
         return ApiResponse(data=MatchVisibilityData(match_id=match_id, hidden=hidden))
 
+    def report_data(report: Report) -> ReportData:
+        return ReportData(
+            id=report.id,
+            target_type=report.target_type,
+            target_id=report.target_id,
+            reason_code=report.reason_code,
+            status=report.status,
+            created_at=report.created_at,
+        )
+
     @app.post(
         "/v1/reports",
         response_model=ApiResponse[ReportData],
@@ -1152,7 +1219,7 @@ def create_app(
         summary="콘텐츠 또는 사용자 신고",
         description=(
             "사진·엽서·사용자를 신고합니다. 사용자 신고 시 해당 사용자를 함께 차단하며, "
-            "사진 신고 시 관련 매칭을 내 목록에서 숨깁니다."
+            "사진 신고 시 관련 매칭을, 받은 엽서를 신고하면 해당 엽서를 내 목록에서 숨깁니다."
         ),
     )
     async def create_report(
@@ -1167,16 +1234,49 @@ def create_app(
             reason_code=request.reason_code,
             detail=request.detail.strip() if request.detail else None,
         )
-        return ApiResponse(
-            data=ReportData(
-                id=report.id,
-                target_type=report.target_type,
-                target_id=report.target_id,
-                reason_code=report.reason_code,
-                status=report.status,
-                created_at=report.created_at,
-            )
+        return ApiResponse(data=report_data(report))
+
+    @app.get(
+        "/v1/reports",
+        response_model=ApiResponse[ReportListData],
+        tags=["Safety"],
+        summary="내 신고 내역 조회",
+        description="로그인 사용자가 접수한 신고 목록과 현재 처리 상태를 최신순으로 조회합니다.",
+    )
+    async def list_my_reports(
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+        size: Annotated[int, Query(ge=1, le=50)] = 20,
+        cursor: str | None = None,
+    ) -> ApiResponse[ReportListData]:
+        rows = await repository.list(
+            authenticated_user_id(claims), size=size, cursor=decode_cursor(cursor)
         )
+        has_next = len(rows) > size
+        page = rows[:size]
+        next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_next else None
+        return ApiResponse(data=ReportListData(
+            items=[report_data(row) for row in page], next_cursor=next_cursor, has_next=has_next
+        ))
+
+    @app.get(
+        "/v1/reports/{report_id}",
+        response_model=ApiResponse[ReportDetailData],
+        tags=["Safety"],
+        summary="내 신고 상세 조회",
+        description="본인이 접수한 신고의 사유와 현재 처리 상태를 확인합니다.",
+    )
+    async def get_my_report(
+        report_id: UUID,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+    ) -> ApiResponse[ReportDetailData]:
+        report = await repository.get(authenticated_user_id(claims), report_id)
+        if report is None:
+            raise ApiError(404, "REPORT_NOT_FOUND", "신고를 찾을 수 없습니다.")
+        return ApiResponse(data=ReportDetailData(
+            **report_data(report).model_dump(), detail=report.detail
+        ))
 
     @app.get(
         "/v1/blocks",
@@ -1357,10 +1457,11 @@ def create_app(
         return ApiResponse(data=postcard_data(row))
 
     async def postcard_list(
-        mailbox: str, user_id: UUID, repository: PostcardRepository, size: int, cursor: str | None
+        mailbox: str, user_id: UUID, repository: PostcardRepository, size: int, cursor: str | None,
+        *, hidden: bool,
     ) -> ApiResponse[PostcardListData]:
         rows = await repository.list(
-            user_id, mailbox=mailbox, size=size, cursor=decode_cursor(cursor)
+            user_id, mailbox=mailbox, size=size, cursor=decode_cursor(cursor), hidden=hidden
         )
         has_next = len(rows) > size
         page = rows[:size]
@@ -1385,9 +1486,10 @@ def create_app(
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
+        hidden: bool = False,
     ) -> ApiResponse[PostcardListData]:
         return await postcard_list(
-            "received", authenticated_user_id(claims), repository, size, cursor
+            "received", authenticated_user_id(claims), repository, size, cursor, hidden=hidden
         )
 
     @app.get(
@@ -1402,8 +1504,9 @@ def create_app(
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
+        hidden: bool = False,
     ) -> ApiResponse[PostcardListData]:
-        return await postcard_list("sent", authenticated_user_id(claims), repository, size, cursor)
+        return await postcard_list("sent", authenticated_user_id(claims), repository, size, cursor, hidden=hidden)
 
     @app.get(
         "/v1/postcards/{postcard_id}",
@@ -1434,6 +1537,26 @@ def create_app(
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
     ) -> None:
         await repository.delete(authenticated_user_id(claims), postcard_id)
+
+    @app.patch(
+        "/v1/postcards/{postcard_id}/visibility",
+        response_model=ApiResponse[PostcardVisibilityData],
+        tags=["Postcards"],
+        summary="엽서 숨김 또는 복원",
+        description="받거나 보낸 엽서를 내 보관함에서만 숨기거나 다시 표시합니다.",
+    )
+    async def set_postcard_visibility(
+        postcard_id: UUID,
+        request: PostcardVisibilityRequest,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
+    ) -> ApiResponse[PostcardVisibilityData]:
+        await repository.set_visibility(
+            authenticated_user_id(claims), postcard_id, hidden=request.hidden
+        )
+        return ApiResponse(data=PostcardVisibilityData(
+            postcard_id=postcard_id, hidden=request.hidden
+        ))
 
     @app.patch(
         "/v1/postcards/{postcard_id}/read",

@@ -355,6 +355,14 @@ class MomentListData(BaseModel):
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
 
+class MonthlyMomentSummaryData(BaseModel):
+    month: str = Field(description="조회 월 (YYYY-MM)")
+    photo_count: int = Field(ge=0, description="해당 월에 등록하고 검증을 통과한 사진 수")
+    analyzed_photo_count: int = Field(ge=0, description="분류 태그가 있는 사진 수")
+    registration_hours: dict[int, int] = Field(description="한국 시간 기준 시간대별 사진 등록 수")
+    feature_counts: dict[str, dict[str, int]] = Field(description="이미지 특징별 태그 등장 사진 수")
+
+
 class UnviewedMatch(BaseModel):
     """아직 확인하지 않은 매칭."""
 
@@ -412,6 +420,8 @@ class CreateReportRequest(BaseModel):
         "PERSONAL_INFORMATION",
         "ADVERTISEMENT",
         "OFFENSIVE_POSTCARD",
+        "STOLEN_PHOTO",
+        "NOT_A_PHOTO",
         "OTHER",
     ] = Field(description="신고 사유 코드")
     detail: str | None = Field(
@@ -432,6 +442,16 @@ class ReportData(BaseModel):
     created_at: datetime = Field(description="신고 접수 시각")
 
 
+class ReportDetailData(ReportData):
+    detail: str | None = Field(description="신고자가 입력한 상세 사유")
+
+
+class ReportListData(BaseModel):
+    items: list[ReportData] = Field(description="내가 접수한 신고 목록")
+    next_cursor: str | None = Field(description="다음 페이지 커서")
+    has_next: bool = Field(description="다음 페이지 존재 여부")
+
+
 class PublicUser(BaseModel):
     """외부에 공개되는 사용자 요약 정보."""
 
@@ -448,6 +468,9 @@ class MatchDetailData(BaseModel):
     partner_photo: MatchedPhoto = Field(description="매칭된 상대 사진")
     partner: MatchPartner | None = Field(description="매칭 상대 정보. 탈퇴한 경우 null")
     explanation: str = Field(description="두 사진이 매칭된 이유")
+    similarity_scores: dict[str, float] | None = Field(
+        default=None, description="매칭 당시 장면·구도·색감·분위기 유사도 (0~1)"
+    )
     matched_at: datetime = Field(description="매칭 성사 시각")
     hidden: bool = Field(description="내 순간 목록에서 숨김 처리되었는지 여부")
     postcard_permission: Literal[
@@ -460,11 +483,13 @@ class MatchDetailData(BaseModel):
 
 class MatchRating(StrEnum):
     LIKE = "LIKE"
+    SOMEWHAT_SIMILAR = "SOMEWHAT_SIMILAR"
+    UNSURE = "UNSURE"
     DISLIKE = "DISLIKE"
 
 
 class MatchRatingRequest(BaseModel):
-    rating: MatchRating = Field(description="매칭 평가 값 (좋아요 또는 싫어요)")
+    rating: MatchRating = Field(description="매칭 유사도 평가 (매우 유사, 조금 유사, 잘 모르겠음, 전혀 유사하지 않음)")
 
 
 class MatchRatingData(MatchRatingRequest):
@@ -551,6 +576,14 @@ class PostcardData(BaseModel):
     read_at: datetime | None = Field(description="수신자가 읽은 시각. 읽지 않았으면 null")
     sent_at: datetime = Field(description="엽서 발송 시각")
     moment_thumbnail_url: str = Field(description="매칭된 내 순간 썸네일 URL")
+
+
+class PostcardVisibilityRequest(BaseModel):
+    hidden: bool = Field(description="숨기려면 true, 다시 표시하려면 false")
+
+
+class PostcardVisibilityData(PostcardVisibilityRequest):
+    postcard_id: UUID = Field(description="엽서 고유 ID")
 
 
 class PostcardListData(BaseModel):

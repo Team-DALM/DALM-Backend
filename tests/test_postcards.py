@@ -42,6 +42,7 @@ class FakePostcardRepository:
         self.rows = []
         self.sent = None
         self.deleted = None
+        self.hidden_ids = set()
 
     async def send(self, user_id, match_id, content, idempotency_key):
         self.sent = (user_id, match_id, content, idempotency_key)
@@ -50,7 +51,15 @@ class FakePostcardRepository:
         return item
 
     async def list(self, user_id, **kwargs):
-        return self.rows
+        assert user_id == USER_ID
+        return [item for item in self.rows if (item.id in self.hidden_ids) == kwargs["hidden"]]
+
+    async def set_visibility(self, user_id, postcard_id, *, hidden):
+        assert user_id == USER_ID
+        if hidden:
+            self.hidden_ids.add(postcard_id)
+        else:
+            self.hidden_ids.discard(postcard_id)
 
     async def get(self, user_id, postcard_id):
         return self.rows[0]
@@ -145,3 +154,19 @@ def test_read_and_delete_postcard():
     assert read.json()["data"]["is_read"] is True
     assert deleted.status_code == 204
     assert repository.deleted == item.id
+
+
+def test_hidden_postcard_can_be_listed_and_restored():
+    client, headers, repository = make_client()
+    item = row()
+    repository.rows = [item]
+    url = f"/v1/postcards/{item.id}/visibility"
+
+    assert client.patch(url, headers=headers, json={"hidden": True}).json()["data"]["hidden"]
+    assert client.get("/v1/postcards/received", headers=headers).json()["data"]["items"] == []
+    hidden = client.get("/v1/postcards/received?hidden=true", headers=headers).json()["data"]
+    assert hidden["items"][0]["id"] == str(item.id)
+
+    assert client.patch(url, headers=headers, json={"hidden": False}).status_code == 200
+    restored = client.get("/v1/postcards/received", headers=headers).json()["data"]
+    assert restored["items"][0]["id"] == str(item.id)

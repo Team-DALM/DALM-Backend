@@ -16,6 +16,7 @@ from app.models import (
     Notification,
     NotificationSetting,
     Photo,
+    PhotoEmbedding,
     PhotoEmbeddingJob,
     PhotoValidation,
     Postcard,
@@ -207,6 +208,7 @@ class MatchDetailRow:
     matched_at: datetime
     hidden: bool
     postcard_permission: str
+    similarity_scores: dict[str, float] | None = None
 
 
 def resolve_postcard_permission(
@@ -255,11 +257,18 @@ class ReportRepository:
                 )
             ).scalar_one_or_none()
         else:
-            raise ApiError(
-                422,
-                "POSTCARD_REPORT_NOT_AVAILABLE",
-                "엽서 기능이 준비된 후 엽서를 신고할 수 있습니다.",
-            )
+            exists_target = (
+                await self._session.execute(
+                    update(Postcard)
+                    .where(
+                        Postcard.id == target_id,
+                        Postcard.receiver_id == reporter_id,
+                        Postcard.receiver_deleted_at.is_(None),
+                    )
+                    .values(receiver_hidden_at=func.coalesce(Postcard.receiver_hidden_at, func.now()))
+                    .returning(Postcard.id)
+                )
+            ).scalar_one_or_none()
         if exists_target is None:
             raise ApiError(404, "REPORT_TARGET_NOT_FOUND", "신고 대상을 찾을 수 없습니다.")
 
@@ -276,7 +285,7 @@ class ReportRepository:
             already_blocked = await self._session.get(Block, (reporter_id, target_id))
             if already_blocked is None:
                 self._session.add(Block(blocker_id=reporter_id, blocked_id=target_id))
-        else:
+        elif target_type == "PHOTO":
             target_participant = aliased(MatchParticipant)
             participant = (
                 (
@@ -305,6 +314,29 @@ class ReportRepository:
             raise ApiError(409, "REPORT_ALREADY_EXISTS", "이미 접수한 신고입니다.") from exc
         await self._session.refresh(report)
         return report
+
+
+    async def list(
+        self, reporter_id: UUID, *, size: int, cursor: tuple[datetime, UUID] | None
+    ) -> list[Report]:
+        query = (
+            select(Report)
+            .where(Report.reporter_id == reporter_id)
+            .order_by(Report.created_at.desc(), Report.id.desc())
+            .limit(size + 1)
+        )
+        if cursor:
+            created_at, report_id = cursor
+            query = query.where(
+                (Report.created_at < created_at)
+                | ((Report.created_at == created_at) & (Report.id < report_id))
+            )
+        return list((await self._session.scalars(query)).all())
+
+    async def get(self, reporter_id: UUID, report_id: UUID) -> Report | None:
+        return await self._session.scalar(
+            select(Report).where(Report.id == report_id, Report.reporter_id == reporter_id)
+        )
 
 
 @dataclass(frozen=True)
@@ -590,15 +622,26 @@ class PostcardRepository:
         return await self.get(user_id, postcard.id)
 
     async def list(
-        self, user_id: UUID, *, mailbox: str, size: int, cursor: tuple[datetime, UUID] | None
+        self,
+        user_id: UUID,
+        *,
+        mailbox: str,
+        size: int,
+        cursor: tuple[datetime, UUID] | None,
+        hidden: bool = False,
     ) -> list[PostcardRow]:
-        owner = Postcard.receiver_id if mailbox == "received" else Postcard.sender_id
-        deleted = (
-            Postcard.receiver_deleted_at if mailbox == "received" else Postcard.sender_deleted_at
-        )
+        if mailbox == "received":
+            owner, deleted, hidden_at = (
+                Postcard.receiver_id, Postcard.receiver_deleted_at, Postcard.receiver_hidden_at
+            )
+        else:
+            owner, deleted, hidden_at = (
+                Postcard.sender_id, Postcard.sender_deleted_at, Postcard.sender_hidden_at
+            )
+        visibility = hidden_at.is_not(None) if hidden else hidden_at.is_(None)
         query = (
             self._row_query(user_id)
-            .where(owner == user_id, deleted.is_(None))
+            .where(owner == user_id, deleted.is_(None), visibility)
             .order_by(Postcard.sent_at.desc(), Postcard.id.desc())
             .limit(size + 1)
         )
@@ -627,6 +670,19 @@ class PostcardRepository:
         if row is None:
             raise ApiError(404, "POSTCARD_NOT_FOUND", "엽서를 찾을 수 없습니다.")
         return PostcardRow(*row)
+
+    async def set_visibility(self, user_id: UUID, postcard_id: UUID, *, hidden: bool) -> None:
+        postcard = await self._session.get(Postcard, postcard_id, with_for_update=True)
+        if postcard is None:
+            raise ApiError(404, "POSTCARD_NOT_FOUND", "엽서를 찾을 수 없습니다.")
+        hidden_at = datetime.now(UTC) if hidden else None
+        if postcard.sender_id == user_id and postcard.sender_deleted_at is None:
+            postcard.sender_hidden_at = hidden_at
+        elif postcard.receiver_id == user_id and postcard.receiver_deleted_at is None:
+            postcard.receiver_hidden_at = hidden_at
+        else:
+            raise ApiError(404, "POSTCARD_NOT_FOUND", "엽서를 찾을 수 없습니다.")
+        await self._session.commit()
 
     async def mark_read(self, user_id: UUID, postcard_id: UUID) -> PostcardRow:
         postcard = await self._session.get(Postcard, postcard_id)
@@ -918,6 +974,31 @@ class HomeRepository:
         result = await self._session.execute(query)
         return list(result.scalars().all())
 
+    @staticmethod
+    def _filter_moment_month(query, month: date | None):
+        if month is None:
+            return query
+        next_month = (
+            date(month.year + 1, 1, 1) if month.month == 12
+            else date(month.year, month.month + 1, 1)
+        )
+        return query.where(Photo.registered_date >= month, Photo.registered_date < next_month)
+
+    async def list_monthly_photo_features(
+        self, user_id: UUID, month: date
+    ) -> list[tuple[datetime, dict[str, list[str]] | None]]:
+        query = (
+            select(Photo.registered_at, PhotoEmbedding.labels)
+            .outerjoin(PhotoEmbedding, PhotoEmbedding.photo_id == Photo.id)
+            .where(
+                Photo.user_id == user_id,
+                Photo.deleted_at.is_(None),
+                Photo.status.in_(("SEARCHING", "MATCHED", "EXPIRED")),
+            )
+        )
+        rows = (await self._session.execute(self._filter_moment_month(query, month))).all()
+        return [(registered_at, labels) for registered_at, labels in rows]
+
     async def list_moments(
         self,
         user_id: UUID,
@@ -925,6 +1006,7 @@ class HomeRepository:
         status: str,
         today: date,
         exclude_today: bool,
+        month: date | None = None,
         size: int,
         cursor: tuple[datetime, UUID] | None,
     ) -> list[MomentRow]:
@@ -982,6 +1064,7 @@ class HomeRepository:
             query = query.where(Photo.status == status, participant.hidden_at.is_(None))
         else:
             query = query.where(participant.hidden_at.is_(None))
+        query = self._filter_moment_month(query, month)
         if exclude_today:
             query = query.where(Photo.registered_date != today)
         if cursor:
@@ -1022,6 +1105,7 @@ class HomeRepository:
         *,
         today: date,
         exclude_today: bool,
+        month: date | None = None,
     ) -> MomentCounts:
         participant = aliased(MatchParticipant)
         query = (
@@ -1041,6 +1125,7 @@ class HomeRepository:
                 participant.hidden_at.is_(None),
             )
         )
+        query = self._filter_moment_month(query, month)
         if exclude_today:
             query = query.where(Photo.registered_date != today)
         row = (await self._session.execute(query)).one()
@@ -1086,6 +1171,7 @@ class HomeRepository:
                     .order_by(Postcard.sent_at.desc(), Postcard.id.desc())
                     .limit(1)
                     .scalar_subquery(),
+                    Match.similarity_scores,
                 )
                 .join(mine, and_(mine.match_id == Match.id, mine.user_id == user_id))
                 .join(partner, and_(partner.match_id == Match.id, partner.user_id != user_id))
@@ -1112,6 +1198,7 @@ class HomeRepository:
             explanation=row[11],
             matched_at=row[12],
             hidden=row[13] is not None,
+            similarity_scores=row[16],
             postcard_permission=resolve_postcard_permission(
                 blocked=bool(row[14]),
                 user_is_first_sender=(row[3], row[1]) <= (row[7], row[5]),
@@ -1119,6 +1206,21 @@ class HomeRepository:
                 user_id=user_id,
             ),
         )
+
+    async def set_match_rating(self, user_id: UUID, match_id: UUID, rating: str) -> bool:
+        result = await self._session.execute(
+            update(MatchParticipant)
+            .where(
+                MatchParticipant.match_id == match_id,
+                MatchParticipant.user_id == user_id,
+            )
+            .values(rating=rating)
+            .returning(MatchParticipant.match_id)
+        )
+        if result.scalar_one_or_none() is None:
+            return False
+        await self._session.commit()
+        return True
 
     async def update_match_visibility(
         self, user_id: UUID, match_id: UUID, *, hidden: bool

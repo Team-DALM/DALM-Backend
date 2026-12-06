@@ -23,8 +23,11 @@ class MatchFinalizationStore(Protocol):
 
 
 class SqlMatchFinalizationStore:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self, session: AsyncSession, *, similarity_scores: dict[str, float] | None = None
+    ) -> None:
         self._session = session
+        self._similarity_scores = similarity_scores
 
     async def finalize(
         self,
@@ -78,7 +81,9 @@ class SqlMatchFinalizationStore:
                 raise ApiError(409, "USER_BLOCKED", "차단 관계의 사용자는 매칭할 수 없습니다.")
 
             match_id = uuid4()
-            self._session.add(Match(id=match_id, explanation=explanation))
+            self._session.add(Match(
+                id=match_id, explanation=explanation, similarity_scores=self._similarity_scores
+            ))
             self._session.add_all(
                 MatchParticipant(match_id=match_id, user_id=photo.user_id, photo_id=photo.id)
                 for photo in photos

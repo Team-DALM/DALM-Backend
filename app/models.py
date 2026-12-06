@@ -186,12 +186,19 @@ class Match(Base):
 
     id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4)
     explanation: Mapped[str] = mapped_column(Text)
+    similarity_scores: Mapped[dict[str, float] | None] = mapped_column(JSONB)
     matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class MatchParticipant(Base):
     __tablename__ = "match_participants"
-    __table_args__ = (UniqueConstraint("photo_id"),)
+    __table_args__ = (
+        UniqueConstraint("photo_id"),
+        CheckConstraint(
+            "rating IN ('LIKE', 'SOMEWHAT_SIMILAR', 'UNSURE', 'DISLIKE')",
+            name="match_participants_rating_check",
+        ),
+    )
 
     match_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), ForeignKey("matches.id"), primary_key=True
@@ -204,6 +211,8 @@ class MatchParticipant(Base):
     )
     viewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    rating: Mapped[str | None] = mapped_column(String(16))
 
 
 class Block(Base):
@@ -268,6 +277,8 @@ class Postcard(Base):
     idempotency_key: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sender_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    receiver_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sender_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     receiver_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

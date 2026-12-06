@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.dependencies import get_report_repository
-from app.errors import ApiError
 from app.main import create_app
 from app.token_store import InMemoryRefreshTokenStore
 
@@ -21,15 +20,25 @@ class FakeDependency:
 
 
 class FakeReportRepository:
-    def __init__(self): self.values = None
+    def __init__(self):
+        self.values = None
+        self.reports = []
 
     async def create(self, **values):
         self.values = values
-        if values["target_type"] == "POSTCARD":
-            raise ApiError(422, "POSTCARD_REPORT_NOT_AVAILABLE", "아직 준비되지 않았습니다.")
-        return SimpleNamespace(
+        report = SimpleNamespace(
             id=uuid4(), status="PENDING", created_at=datetime.now(UTC), **values
         )
+        self.reports.append(report)
+        return report
+
+    async def list(self, reporter_id, *, size, cursor):
+        assert reporter_id == USER_ID
+        return self.reports
+
+    async def get(self, reporter_id, report_id):
+        assert reporter_id == USER_ID
+        return next((report for report in self.reports if report.id == report_id), None)
 
 
 def make_client():
@@ -79,7 +88,7 @@ def test_report_rejects_unknown_reason():
     assert repository.values is None
 
 
-def test_postcard_report_is_explicitly_deferred():
+def test_postcard_report_can_be_seen_in_my_history():
     client, headers, _ = make_client()
 
     response = client.post(
@@ -92,5 +101,10 @@ def test_postcard_report_is_explicitly_deferred():
         },
     )
 
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "POSTCARD_REPORT_NOT_AVAILABLE"
+    assert response.status_code == 201
+    report = response.json()["data"]
+    assert report["target_type"] == "POSTCARD"
+    assert client.get("/v1/reports", headers=headers).json()["data"]["items"] == [report]
+    detail = client.get(f"/v1/reports/{report['id']}", headers=headers)
+    assert detail.json()["data"] == {**report, "detail": None}
+    assert client.get(f"/v1/reports/{uuid4()}", headers=headers).status_code == 404

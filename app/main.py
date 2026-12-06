@@ -3,10 +3,11 @@ import base64
 import binascii
 import hmac
 import math
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime
-from typing import Annotated, Protocol
+from datetime import UTC, date, datetime
+from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -45,7 +46,7 @@ from app.errors import (
     request_validation_error_handler,
 )
 from app.kakao import KakaoClient
-from app.models import Notification
+from app.models import Notification, Report
 from app.photo_embeddings import PhotoEmbeddingData
 from app.photo_storage import (
     PhotoStorage,
@@ -80,13 +81,17 @@ from app.schemas import (
     HomePhotoSummary,
     HomeState,
     KakaoLoginRequest,
+    LoginProviderData,
     MatchDetailData,
     MatchedPhoto,
     MatchPartner,
+    MatchRatingData,
+    MatchRatingRequest,
     MatchVisibilityData,
     MatchVisibilityRequest,
     MomentListData,
     MomentPhoto,
+    MonthlyMomentSummaryData,
     NotificationData,
     NotificationListData,
     NotificationSettingsData,
@@ -102,9 +107,13 @@ from app.schemas import (
     PostcardData,
     PostcardListData,
     PostcardUser,
+    PostcardVisibilityData,
+    PostcardVisibilityRequest,
     PublicUser,
     RefreshTokenRequest,
     ReportData,
+    ReportDetailData,
+    ReportListData,
     SendPostcardRequest,
     TodayPhoto,
     TodayPhotoData,
@@ -419,6 +428,26 @@ def create_app(
         if user.onboarding_required:
             raise ApiError(409, "ONBOARDING_REQUIRED", "온보딩을 먼저 완료해주세요.")
         return ApiResponse(data=await user_profile(repository, user))
+
+    @app.get(
+        "/v1/users/me/login-provider",
+        response_model=ApiResponse[LoginProviderData],
+        tags=["Users"],
+        summary="내 로그인 제공자 조회",
+        description="현재 계정에 연결된 카카오 또는 애플 로그인 제공자를 조회합니다.",
+    )
+    async def get_my_login_provider(
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[UserRepository, Depends(get_user_repository)],
+    ) -> ApiResponse[LoginProviderData]:
+        user = await repository.get_by_id(authenticated_user_id(claims))
+        if user is None or user.status == "WITHDRAWN":
+            raise ApiError(404, "USER_NOT_FOUND", "사용자를 찾을 수 없습니다.")
+        if user.kakao_id:
+            return ApiResponse(data=LoginProviderData(provider="KAKAO"))
+        if user.apple_id:
+            return ApiResponse(data=LoginProviderData(provider="APPLE"))
+        raise ApiError(404, "LOGIN_PROVIDER_NOT_FOUND", "연결된 로그인 제공자가 없습니다.")
 
     @app.patch(
         "/v1/users/me",
@@ -937,7 +966,8 @@ def create_app(
         summary="상태별 순간 목록 조회",
         description=(
             "로그인 사용자의 순간을 전체·매칭 중·매칭 완료·만료·숨김 상태로 필터링하여 "
-            "커서 기반 페이지네이션으로 조회합니다."
+            "커서 기반 페이지네이션으로 조회합니다. month=current를 지정하면 한국 시간 기준 "
+            "이번 달 등록 사진과 상태별 집계만 반환합니다."
         ),
     )
     async def list_moments(
@@ -950,14 +980,19 @@ def create_app(
         exclude_today: bool = False,
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
+        month: Annotated[
+            Literal["current"] | None, Query(description="이번 달만 조회하려면 current")
+        ] = None,
     ) -> ApiResponse[MomentListData]:
         user_id = authenticated_user_id(claims)
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+        month_start = today.replace(day=1) if month == "current" else None
         photos = await repository.list_moments(
             user_id,
             status=photo_status,
             today=today,
             exclude_today=exclude_today,
+            month=month_start,
             size=size,
             cursor=decode_cursor(cursor),
         )
@@ -965,6 +1000,7 @@ def create_app(
             user_id,
             today=today,
             exclude_today=exclude_today,
+            month=month_start,
         )
         has_next = len(photos) > size
         page = photos[:size]
@@ -1000,6 +1036,56 @@ def create_app(
                 has_next=has_next,
             )
         )
+
+    @app.get(
+        "/v1/moments/monthly-summary",
+        response_model=ApiResponse[MonthlyMomentSummaryData],
+        tags=["Moments"],
+        summary="월별 나의 시선 요약",
+        description="내 사진의 한국 시간 기준 등록 시간대와 저장된 이미지 특징 태그를 집계합니다.",
+    )
+    async def get_monthly_moment_summary(
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[HomeRepository, Depends(get_home_repository)],
+        month: Annotated[
+            str | None,
+            Query(
+                pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$",
+                description="조회 월 (YYYY-MM). 생략하면 이번 달",
+            ),
+        ] = None,
+    ) -> ApiResponse[MonthlyMomentSummaryData]:
+        timezone = ZoneInfo("Asia/Seoul")
+        try:
+            start = date.fromisoformat(f"{month}-01") if month else datetime.now(timezone).date()
+            start = start.replace(day=1)
+            if start == date.max.replace(day=1):
+                raise ValueError
+        except ValueError as exc:
+            raise ApiError(422, "INVALID_MONTH", "유효한 조회 월을 입력해주세요.") from exc
+
+        photos = await repository.list_monthly_photo_features(
+            authenticated_user_id(claims), start
+        )
+        hours: Counter[int] = Counter()
+        features: defaultdict[str, Counter[str]] = defaultdict(Counter)
+        analyzed = 0
+        for registered_at, labels in photos:
+            hours[registered_at.astimezone(timezone).hour] += 1
+            photo_features = {
+                feature: tags for feature, tags in (labels or {}).items()
+                if feature != "source" and tags
+            }
+            analyzed += bool(photo_features)
+            for feature, tags in photo_features.items():
+                features[feature].update(set(tags))
+        return ApiResponse(data=MonthlyMomentSummaryData(
+            month=start.isoformat()[:7],
+            photo_count=len(photos),
+            analyzed_photo_count=analyzed,
+            registration_hours=dict(hours),
+            feature_counts=dict(features),
+        ))
 
     @app.get(
         "/v1/matches/unviewed/next",
@@ -1052,6 +1138,7 @@ def create_app(
             ),
             partner=MatchPartner(id=row.partner_id, nickname=row.partner_nickname),
             explanation=row.explanation,
+            similarity_scores=row.similarity_scores,
             matched_at=row.matched_at,
             hidden=row.hidden,
             postcard_permission=row.postcard_permission,
@@ -1074,6 +1161,26 @@ def create_app(
             raise ApiError(404, "MATCH_NOT_FOUND", "매칭을 찾을 수 없습니다.")
         return ApiResponse(data=match_detail_data(row))
 
+    @app.put(
+        "/v1/matches/{match_id}/rating",
+        response_model=ApiResponse[MatchRatingData],
+        tags=["Matches"],
+        summary="내 매칭 평가 저장",
+        description="본인이 참여한 매칭의 유사도를 네 단계로 평가합니다. 재요청 시 내 평가를 갱신합니다.",
+    )
+    async def set_match_rating(
+        match_id: UUID,
+        request: MatchRatingRequest,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[HomeRepository, Depends(get_home_repository)],
+    ) -> ApiResponse[MatchRatingData]:
+        saved = await repository.set_match_rating(
+            authenticated_user_id(claims), match_id, request.rating.value
+        )
+        if not saved:
+            raise ApiError(404, "MATCH_NOT_FOUND", "매칭을 찾을 수 없습니다.")
+        return ApiResponse(data=MatchRatingData(match_id=match_id, rating=request.rating))
+
     @app.patch(
         "/v1/matches/{match_id}/visibility",
         response_model=ApiResponse[MatchVisibilityData],
@@ -1094,6 +1201,16 @@ def create_app(
             raise ApiError(404, "MATCH_NOT_FOUND", "매칭을 찾을 수 없습니다.")
         return ApiResponse(data=MatchVisibilityData(match_id=match_id, hidden=hidden))
 
+    def report_data(report: Report) -> ReportData:
+        return ReportData(
+            id=report.id,
+            target_type=report.target_type,
+            target_id=report.target_id,
+            reason_code=report.reason_code,
+            status=report.status,
+            created_at=report.created_at,
+        )
+
     @app.post(
         "/v1/reports",
         response_model=ApiResponse[ReportData],
@@ -1102,7 +1219,7 @@ def create_app(
         summary="콘텐츠 또는 사용자 신고",
         description=(
             "사진·엽서·사용자를 신고합니다. 사용자 신고 시 해당 사용자를 함께 차단하며, "
-            "사진 신고 시 관련 매칭을 내 목록에서 숨깁니다."
+            "사진 신고 시 관련 매칭을, 받은 엽서를 신고하면 해당 엽서를 내 목록에서 숨깁니다."
         ),
     )
     async def create_report(
@@ -1117,16 +1234,49 @@ def create_app(
             reason_code=request.reason_code,
             detail=request.detail.strip() if request.detail else None,
         )
-        return ApiResponse(
-            data=ReportData(
-                id=report.id,
-                target_type=report.target_type,
-                target_id=report.target_id,
-                reason_code=report.reason_code,
-                status=report.status,
-                created_at=report.created_at,
-            )
+        return ApiResponse(data=report_data(report))
+
+    @app.get(
+        "/v1/reports",
+        response_model=ApiResponse[ReportListData],
+        tags=["Safety"],
+        summary="내 신고 내역 조회",
+        description="로그인 사용자가 접수한 신고 목록과 현재 처리 상태를 최신순으로 조회합니다.",
+    )
+    async def list_my_reports(
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+        size: Annotated[int, Query(ge=1, le=50)] = 20,
+        cursor: str | None = None,
+    ) -> ApiResponse[ReportListData]:
+        rows = await repository.list(
+            authenticated_user_id(claims), size=size, cursor=decode_cursor(cursor)
         )
+        has_next = len(rows) > size
+        page = rows[:size]
+        next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_next else None
+        return ApiResponse(data=ReportListData(
+            items=[report_data(row) for row in page], next_cursor=next_cursor, has_next=has_next
+        ))
+
+    @app.get(
+        "/v1/reports/{report_id}",
+        response_model=ApiResponse[ReportDetailData],
+        tags=["Safety"],
+        summary="내 신고 상세 조회",
+        description="본인이 접수한 신고의 사유와 현재 처리 상태를 확인합니다.",
+    )
+    async def get_my_report(
+        report_id: UUID,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+    ) -> ApiResponse[ReportDetailData]:
+        report = await repository.get(authenticated_user_id(claims), report_id)
+        if report is None:
+            raise ApiError(404, "REPORT_NOT_FOUND", "신고를 찾을 수 없습니다.")
+        return ApiResponse(data=ReportDetailData(
+            **report_data(report).model_dump(), detail=report.detail
+        ))
 
     @app.get(
         "/v1/blocks",
@@ -1307,10 +1457,11 @@ def create_app(
         return ApiResponse(data=postcard_data(row))
 
     async def postcard_list(
-        mailbox: str, user_id: UUID, repository: PostcardRepository, size: int, cursor: str | None
+        mailbox: str, user_id: UUID, repository: PostcardRepository, size: int, cursor: str | None,
+        *, hidden: bool,
     ) -> ApiResponse[PostcardListData]:
         rows = await repository.list(
-            user_id, mailbox=mailbox, size=size, cursor=decode_cursor(cursor)
+            user_id, mailbox=mailbox, size=size, cursor=decode_cursor(cursor), hidden=hidden
         )
         has_next = len(rows) > size
         page = rows[:size]
@@ -1335,9 +1486,10 @@ def create_app(
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
+        hidden: bool = False,
     ) -> ApiResponse[PostcardListData]:
         return await postcard_list(
-            "received", authenticated_user_id(claims), repository, size, cursor
+            "received", authenticated_user_id(claims), repository, size, cursor, hidden=hidden
         )
 
     @app.get(
@@ -1352,8 +1504,9 @@ def create_app(
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
+        hidden: bool = False,
     ) -> ApiResponse[PostcardListData]:
-        return await postcard_list("sent", authenticated_user_id(claims), repository, size, cursor)
+        return await postcard_list("sent", authenticated_user_id(claims), repository, size, cursor, hidden=hidden)
 
     @app.get(
         "/v1/postcards/{postcard_id}",
@@ -1384,6 +1537,26 @@ def create_app(
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
     ) -> None:
         await repository.delete(authenticated_user_id(claims), postcard_id)
+
+    @app.patch(
+        "/v1/postcards/{postcard_id}/visibility",
+        response_model=ApiResponse[PostcardVisibilityData],
+        tags=["Postcards"],
+        summary="엽서 숨김 또는 복원",
+        description="받거나 보낸 엽서를 내 보관함에서만 숨기거나 다시 표시합니다.",
+    )
+    async def set_postcard_visibility(
+        postcard_id: UUID,
+        request: PostcardVisibilityRequest,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
+    ) -> ApiResponse[PostcardVisibilityData]:
+        await repository.set_visibility(
+            authenticated_user_id(claims), postcard_id, hidden=request.hidden
+        )
+        return ApiResponse(data=PostcardVisibilityData(
+            postcard_id=postcard_id, hidden=request.hidden
+        ))
 
     @app.patch(
         "/v1/postcards/{postcard_id}/read",

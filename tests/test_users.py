@@ -199,3 +199,18 @@ def test_withdraw_requires_explicit_confirmation() -> None:
     assert rejected.status_code == 422
     assert accepted.status_code == 202
     assert repository.withdrawn is True
+
+
+def test_login_provider_is_available_before_onboarding() -> None:
+    client, token, repository = make_client()
+    url = "/v1/users/me/login-provider"
+
+    for provider in ("KAKAO", "APPLE"):
+        repository.current.kakao_id = "kakao-subject" if provider == "KAKAO" else None
+        repository.current.apple_id = "apple-subject" if provider == "APPLE" else None
+        response = client.get(url, headers=auth(token))
+
+        assert response.status_code == 200
+        assert response.json()["data"] == {"provider": provider}
+
+    assert client.get(url).status_code == 401

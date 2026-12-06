@@ -329,6 +329,21 @@ paths:
         '404':
           $ref: '#/components/responses/PhotoNotFound'
 
+  /users/me/login-provider:
+    get:
+      tags: [Users]
+      summary: 내 로그인 제공자 조회
+      operationId: getMyLoginProvider
+      responses:
+        '200':
+          description: 연결된 로그인 제공자 조회 성공
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginProviderResponse'
+        '404':
+          description: 사용자 또는 연결된 로그인 제공자를 찾을 수 없음
+
   /moments:
     get:
       tags: [Moments]
@@ -349,6 +364,12 @@ paths:
           schema:
             type: boolean
             default: false
+        - name: month
+          in: query
+          description: current를 지정하면 한국 시간 기준 이번 달 등록 사진과 상태별 집계만 조회합니다.
+          schema:
+            type: string
+            enum: [current]
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/PageSize'
       responses:
@@ -358,6 +379,26 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MomentListResponse'
+
+  /moments/monthly-summary:
+    get:
+      tags: [Moments]
+      summary: 월별 나의 시선 요약
+      operationId: getMonthlyMomentSummary
+      parameters:
+        - name: month
+          in: query
+          description: 조회 월 (YYYY-MM). 생략하면 한국 시간 기준 이번 달입니다.
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'
+      responses:
+        '200':
+          description: 월별 사진 등록 시간대와 특징 태그 집계
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonthlyMomentSummaryResponse'
 
   /matches/unviewed/next:
     get:
@@ -409,6 +450,36 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/MatchNotFound'
+
+  /matches/{match_id}/rating:
+    put:
+      tags: [Matches]
+      summary: 내 매칭 평가 저장
+      description: 본인이 참여한 매칭의 유사도를 네 단계로 평가하며 재요청 시 내 평가를 갱신합니다.
+      operationId: setMatchRating
+      parameters:
+        - $ref: '#/components/parameters/MatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating:
+                  $ref: '#/components/schemas/MatchRating'
+      responses:
+        '200':
+          description: 평가 저장 성공
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchRatingResponse'
+        '404':
+          $ref: '#/components/responses/MatchNotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
   /matches/{match_id}/visibility:
     patch:
@@ -476,6 +547,12 @@ paths:
       summary: 받은 엽서 목록
       operationId: listReceivedPostcards
       parameters:
+        - name: hidden
+          in: query
+          description: true이면 내 보관함에서 숨긴 엽서만 반환합니다.
+          schema:
+            type: boolean
+            default: false
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/PageSize'
       responses:
@@ -492,6 +569,12 @@ paths:
       summary: 보낸 엽서 목록
       operationId: listSentPostcards
       parameters:
+        - name: hidden
+          in: query
+          description: true이면 내 보관함에서 숨긴 엽서만 반환합니다.
+          schema:
+            type: boolean
+            default: false
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/PageSize'
       responses:
@@ -528,6 +611,33 @@ paths:
           description: 삭제 성공
         '404':
           $ref: '#/components/responses/PostcardNotFound'
+
+  /postcards/{postcard_id}/visibility:
+    patch:
+      tags: [Postcards]
+      summary: 엽서 숨김 또는 복원
+      operationId: setPostcardVisibility
+      parameters:
+        - $ref: '#/components/parameters/PostcardId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hidden]
+              properties:
+                hidden:
+                  type: boolean
+      responses:
+        '200':
+          description: 내 보관함의 표시 상태 변경 성공
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostcardVisibilityResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /postcards/{postcard_id}/read:
     patch:
@@ -679,6 +789,20 @@ paths:
           description: 해제 성공
 
   /reports:
+    get:
+      tags: [Safety]
+      summary: 내 신고 내역 조회
+      operationId: listMyReports
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 내 신고 목록과 현재 처리 상태
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportListResponse'
     post:
       tags: [Safety]
       summary: 사진, 엽서 또는 사용자 신고
@@ -701,6 +825,28 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationError'
+
+  /reports/{report_id}:
+    get:
+      tags: [Safety]
+      summary: 내 신고 상세 조회
+      operationId: getMyReport
+      parameters:
+        - name: report_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 본인이 접수한 신고 사유와 처리 상태
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
 components:
   securitySchemes:
@@ -1322,6 +1468,13 @@ components:
           oneOf:
             - $ref: '#/components/schemas/PublicUser'
             - type: 'null'
+        similarity_scores:
+          type: [object, 'null']
+          description: 매칭 당시 장면·구도·색감·분위기 유사도 (0~1)
+          additionalProperties:
+            type: number
+            minimum: 0
+            maximum: 1
         explanation:
           type: string
         matched_at:
@@ -1373,6 +1526,38 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/Match'
+
+    LoginProviderResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [provider]
+              properties:
+                provider:
+                  type: string
+                  enum: [KAKAO, APPLE]
+
+    MatchRating:
+      type: string
+      enum: [LIKE, SOMEWHAT_SIMILAR, UNSURE, DISLIKE]
+
+    MatchRatingResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [match_id, rating]
+              properties:
+                match_id:
+                  type: string
+                  format: uuid
+                rating:
+                  $ref: '#/components/schemas/MatchRating'
 
     MatchVisibilityResponse:
       allOf:
@@ -1621,6 +1806,8 @@ components:
             - PERSONAL_INFORMATION
             - ADVERTISEMENT
             - OFFENSIVE_POSTCARD
+            - STOLEN_PHOTO
+            - NOT_A_PHOTO
             - OTHER
         detail:
           type: string
@@ -1655,6 +1842,79 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/Report'
+
+    MonthlyMomentSummaryResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [month, photo_count, analyzed_photo_count, registration_hours, feature_counts]
+              properties:
+                month:
+                  type: string
+                photo_count:
+                  type: integer
+                analyzed_photo_count:
+                  type: integer
+                registration_hours:
+                  type: object
+                  additionalProperties:
+                    type: integer
+                feature_counts:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    additionalProperties:
+                      type: integer
+
+    PostcardVisibilityResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [postcard_id, hidden]
+              properties:
+                postcard_id:
+                  type: string
+                  format: uuid
+                hidden:
+                  type: boolean
+
+    ReportDetailResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              allOf:
+                - $ref: '#/components/schemas/Report'
+                - type: object
+                  required: [detail]
+                  properties:
+                    detail:
+                      type: [string, 'null']
+
+    ReportListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, next_cursor, has_next]
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/Report'
+                next_cursor:
+                  type: [string, 'null']
+                has_next:
+                  type: boolean
 
     SuccessEnvelope:
       type: object

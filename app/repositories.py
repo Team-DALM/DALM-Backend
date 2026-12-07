@@ -140,18 +140,39 @@ class UserRepository:
         return user
 
     async def withdraw(self, user_id: UUID) -> None:
-        user = await self.get_by_id(user_id)
-        if user is None or user.status == "WITHDRAWN":
+        user = await self._session.get(User, user_id, with_for_update=True)
+        if user is None:
             raise ApiError(404, "USER_NOT_FOUND", "사용자를 찾을 수 없습니다.")
+        if user.status == "WITHDRAWN":
+            return
+        now = datetime.now(UTC)
         user.status = "WITHDRAWN"
         user.nickname = None
         user.bio = None
         user.profile_image_key = None
-        user.withdrawn_at = datetime.now(UTC)
+        user.marketing_agreed = False
+        user.withdrawn_at = now
         await self._session.execute(
-            update(Photo).where(Photo.user_id == user_id)
-            .values(latitude_cell=None, longitude_cell=None)
+            update(Photo).where(Photo.user_id == user_id, Photo.status != "DELETED")
+            .values(
+                status="DELETED", deleted_at=now, purge_available_at=now,
+                latitude_cell=None, longitude_cell=None, ai_title=None, checksum=None,
+                search_candidate_count=None, rejection_code=None, rejection_message=None,
+            )
         )
+        await self._session.execute(
+            update(Postcard).where(Postcard.sender_id == user_id)
+            .values(content="삭제된 엽서", sender_deleted_at=now, receiver_deleted_at=now)
+        )
+        await self._session.execute(
+            update(Postcard).where(Postcard.receiver_id == user_id)
+            .values(receiver_deleted_at=now)
+        )
+        await self._session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
+        await self._session.execute(
+            delete(NotificationSetting).where(NotificationSetting.user_id == user_id)
+        )
+        await self._session.execute(delete(Notification).where(Notification.user_id == user_id))
         await self._session.commit()
 
     async def get_stats(self, user_id: UUID) -> tuple[int, int, int]:
@@ -898,15 +919,14 @@ class HomeRepository:
         latitude_cell: int | None = None,
         longitude_cell: int | None = None,
     ) -> Photo:
-        user = await self._session.get(User, user_id)
+        await self.expire_stale_validations(user_id)
+        user = await self._session.get(User, user_id, with_for_update=True)
         if user is None or user.status != "ACTIVE":
             raise ApiError(
                 403, "ACCOUNT_NOT_ACTIVE", "활성 상태의 사용자만 사진을 등록할 수 있습니다."
             )
         if user.onboarding_required:
             raise ApiError(409, "ONBOARDING_REQUIRED", "온보딩을 먼저 완료해주세요.")
-
-        await self.expire_stale_validations(user_id)
 
         active_photo = (
             await self._session.execute(
@@ -1029,6 +1049,12 @@ class HomeRepository:
         photo.status = "DELETED"
         photo.latitude_cell = photo.longitude_cell = None
         photo.deleted_at = datetime.now(UTC)
+        photo.purge_available_at = photo.deleted_at
+        photo.ai_title = None
+        photo.checksum = None
+        photo.search_candidate_count = None
+        photo.rejection_code = None
+        photo.rejection_message = None
         await self._session.commit()
 
     async def get_match_card_for_photo(self, user_id: UUID, photo_id: UUID) -> MatchCardRow | None:

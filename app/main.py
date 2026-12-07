@@ -493,7 +493,7 @@ def create_app(
         status_code=status.HTTP_202_ACCEPTED,
         tags=["Users"],
         summary="회원 탈퇴",
-        description="계정을 탈퇴 상태로 변경하고 해당 사용자의 모든 Refresh Token을 폐기합니다.",
+        description="계정을 탈퇴 처리하고 사진 정리를 예약하며 모든 Refresh Token을 폐기합니다.",
     )
     async def withdraw_my_account(
         request: WithdrawRequest,
@@ -1016,7 +1016,7 @@ def create_app(
         status_code=status.HTTP_204_NO_CONTENT,
         tags=["Photos"],
         summary="사진 삭제",
-        description="검증 중, 검증 실패, 매칭 탐색 중이거나 만료된 본인 사진을 소프트 삭제합니다.",
+        description="매칭 전 본인 사진을 즉시 숨기고 저장소 원본과 분석 데이터 정리를 예약합니다.",
     )
     async def delete_photo(
         photo_id: UUID,

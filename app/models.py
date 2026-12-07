@@ -102,6 +102,7 @@ class Photo(Base):
     )
     latitude_cell: Mapped[int | None]
     longitude_cell: Mapped[int | None]
+    purge_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     search_candidate_count: Mapped[int | None]
     search_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rejection_code: Mapped[str | None] = mapped_column(String(50))

@@ -520,6 +520,7 @@ def test_monthly_summary_counts_actual_tags_and_seoul_hours() -> None:
     assert response.status_code == 200
     assert response.json()["data"] == {
         "month": "2026-12",
+        "summary_text": "이번 달에는 ‘창가’ 장면을 가장 많이 담았어요.",
         "photo_count": 2,
         "matched_count": 2,
         "received_postcard_count": 4,

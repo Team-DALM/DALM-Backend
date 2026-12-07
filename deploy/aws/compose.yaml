@@ -52,6 +52,13 @@ services:
       retries: 12
       start_period: 20s
 
+  photo-maintenance:
+    <<: *app
+    command: [python, -m, scripts.run_photo_maintenance]
+    depends_on:
+      api:
+        condition: service_healthy
+
   nginx:
     image: nginx:stable-alpine
     ports:

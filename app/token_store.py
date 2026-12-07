@@ -1,4 +1,5 @@
 import asyncio
+from time import monotonic
 from typing import Protocol
 
 from redis.asyncio import Redis
@@ -19,10 +20,15 @@ class RefreshTokenStore(Protocol):
 
     async def revoke_all(self, subject: str) -> int: ...
 
+    async def block_subject(self, subject: str, ttl_seconds: int) -> None: ...
+
+    async def is_subject_blocked(self, subject: str) -> bool: ...
+
 
 class InMemoryRefreshTokenStore:
     def __init__(self) -> None:
         self._active: dict[str, str] = {}
+        self._blocked_until: dict[str, float] = {}
         self._lock = asyncio.Lock()
 
     async def register(self, token_id: str, subject: str, ttl_seconds: int) -> None:
@@ -58,6 +64,16 @@ class InMemoryRefreshTokenStore:
             for token_id in token_ids:
                 del self._active[token_id]
             return len(token_ids)
+
+    async def block_subject(self, subject: str, ttl_seconds: int) -> None:
+        self._blocked_until[subject] = monotonic() + ttl_seconds
+
+    async def is_subject_blocked(self, subject: str) -> bool:
+        until = self._blocked_until.get(subject)
+        if until is not None and until > monotonic():
+            return True
+        self._blocked_until.pop(subject, None)
+        return False
 
 
 class RedisRefreshTokenStore:
@@ -152,3 +168,9 @@ class RedisRefreshTokenStore:
             self._subject_key(subject),
         )
         return int(result)
+
+    async def block_subject(self, subject: str, ttl_seconds: int) -> None:
+        await self._client.set(f"{self._key_prefix}blocked:{subject}", "1", ex=ttl_seconds)
+
+    async def is_subject_blocked(self, subject: str) -> bool:
+        return bool(await self._client.exists(f"{self._key_prefix}blocked:{subject}"))

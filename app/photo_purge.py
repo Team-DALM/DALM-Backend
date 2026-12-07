@@ -1,0 +1,44 @@
+"""Remove storage objects and AI artifacts for photos marked deleted."""
+
+import logging
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.errors import ApiError
+from app.models import Photo, PhotoEmbedding, PhotoEmbeddingJob, PhotoValidation
+from app.photo_storage import PhotoStorage
+
+logger = logging.getLogger(__name__)
+
+
+async def purge_next_photo(session: AsyncSession, storage: PhotoStorage) -> bool:
+    now = datetime.now(UTC)
+    photo = await session.scalar(
+        select(Photo)
+        .where(Photo.status == "DELETED", Photo.purge_available_at <= now)
+        .order_by(Photo.purge_available_at, Photo.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if photo is None:
+        await session.rollback()
+        return False
+
+    for table in (PhotoEmbedding, PhotoEmbeddingJob, PhotoValidation):
+        await session.execute(delete(table).where(table.photo_id == photo.id))
+
+    if photo.storage_key is not None:
+        try:
+            await storage.delete(photo.storage_key)
+        except ApiError:
+            logger.warning("Photo object cleanup will retry")
+            photo.purge_available_at = now + timedelta(minutes=5)
+            await session.commit()
+            return True
+
+    photo.storage_key = None
+    photo.purge_available_at = None
+    await session.commit()
+    return True

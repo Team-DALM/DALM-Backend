@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
-from app.models import Block, Match, MatchParticipant, Notification, Photo
+from app.models import Block, Match, MatchParticipant, Notification, Photo, User
 from app.notifications import TEMPLATES
 
 
@@ -61,6 +61,13 @@ class SqlMatchFinalizationStore:
             ):
                 raise ApiError(409, "SEARCH_PERIOD_EXPIRED", "사진의 탐색 기간이 종료되었습니다.")
             first_user_id, second_user_id = photos[0].user_id, photos[1].user_id
+            active_users = (await self._session.execute(
+                select(User.id).where(
+                    User.id.in_([first_user_id, second_user_id]), User.status == "ACTIVE",
+                )
+            )).scalars().all()
+            if len(active_users) != 2:
+                raise ApiError(409, "MATCH_CANDIDATE_CHANGED", "매칭할 수 없는 계정입니다.")
             blocked = (
                 await self._session.execute(
                     select(Block.blocker_id).where(

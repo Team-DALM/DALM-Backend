@@ -102,6 +102,7 @@ class Photo(Base):
     )
     latitude_cell: Mapped[int | None]
     longitude_cell: Mapped[int | None]
+    purge_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     search_candidate_count: Mapped[int | None]
     search_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rejection_code: Mapped[str | None] = mapped_column(String(50))
@@ -244,6 +245,18 @@ class Report(Base):
     review_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20), default="PENDING")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ModerationAuditEvent(Base):
+    __tablename__ = "moderation_audit_events"
+
+    id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4)
+    report_id: Mapped[UUID | None] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), ForeignKey("reports.id"), index=True,
+    )
+    operator_id: Mapped[str] = mapped_column(String(100))
+    action: Mapped[str] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

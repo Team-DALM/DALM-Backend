@@ -307,7 +307,7 @@ paths:
     delete:
       tags: [Photos]
       summary: 매칭 전 사진 삭제
-      description: VALIDATING, REJECTED, SEARCHING 또는 EXPIRED 상태의 본인 사진을 삭제할 수 있습니다.
+      description: 매칭 전 본인 사진을 즉시 숨기고 저장소 원본과 분석 데이터 정리를 예약합니다.
       operationId: deletePhoto
       responses:
         '204':
@@ -1426,12 +1426,16 @@ components:
 
     MomentListData:
       type: object
-      required: [items, searching_count, matched_count, expired_count, hidden_count, has_next]
+      required: [items, total_count, searching_count, matched_count, expired_count, hidden_count, has_next]
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/MomentPhoto'
+        total_count:
+          type: integer
+          minimum: 0
+          description: 목록과 같은 필터를 적용한 전체 순간 수. 커서와 페이지 크기는 적용하지 않습니다.
         searching_count:
           type: integer
           minimum: 0

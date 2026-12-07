@@ -81,9 +81,15 @@ bash deploy/aws/deploy.sh
 ```
 
 배포 스크립트는 현재 커밋 SHA로 이미지를 빌드하고 Redis 준비 → migration 성공 → API
-준비를 순서대로 확인합니다. 기존 앱의 mock inline validation 동작을 유지하며 별도
-AI worker를 자동 실행하지 않습니다. 실제 임베딩 worker/만료 스케줄은 기존 실행 현황을
-확인한 후 별도로 옮기며 중복 실행을 피합니다.
+준비를 순서대로 확인합니다. 사진 검증과 임베딩은 기존 Oracle 워커와 사설 API 연결을 사용합니다.
+AWS의 `photo-maintenance` 컨테이너는 30초 간격으로 7일 탐색 만료와 삭제 사진 정리를 처리합니다.
+만료 처리는 사진 상태를 조건부로 변경해 중복 실행되어도 만료 알림을 다시 만들지 않습니다.
+
+배포 후 접수되는 사진 삭제와 계정 탈퇴는 사진을 즉시 서비스에서 숨깁니다. 이후
+`photo-maintenance`가 S3 원본과 DB의 검증·임베딩 데이터를 정리합니다. S3 삭제가 실패하면
+5분 뒤 다시 시도합니다. 이 작업은 이전에 삭제된 사진을 일괄 처리하지 않습니다.
+S3 버전 관리가 켜져 있다면 이전 객체 버전과 백업은 버킷·백업 보존 정책을 따릅니다.
+탈퇴 계정은 프로필·발신 엽서 내용·푸시 등록을 정리하며 신고와 약관 동의 기록은 보존합니다.
 
 상태와 로그:
 
@@ -125,7 +131,7 @@ AWS 근거: [조건부 객체 쓰기](https://docs.aws.amazon.com/boto3/latest/r
 ## 7. HTTP 공개와 자동 배포
 
 SSM에서 아래 명령으로 Nginx gateway를 실행합니다. API 8000은 계속 localhost 전용입니다.
-Nginx는 사진 업로드를 위해 12MiB 요청을 허용하며 `/internal/` 경로는 외부에서 404입니다.
+Nginx는 사진 업로드 요청 본문을 32 MiB까지 허용하며 `/internal/` 경로는 외부에서 404입니다.
 
 ```bash
 cd /opt/dalm/backend/deploy/aws
@@ -185,27 +191,26 @@ APNs 인증 설정도 필요합니다. 기존 배포 절차가 DB 마이그레�
 당일 기록이 없고 기기 토큰이 등록된 경우 하루 한 번 예약합니다. 방해 금지 중 도착한 푸시는
 종료 시각부터 발송합니다. 기록 알림을 보낼 때는 당일 등록 여부를 다시 확인합니다.
 
-신고 처리 상태는 사설 API 포트의
-`PATCH /internal/v1/reports/{report_id}/status`로 반영합니다. 운영 환경에
-`DALM_MODERATION_API_KEY`를 별도로 설정하고 요청 헤더 `X-DALM-Moderation-Key`에 전달합니다.
-요청 본문은 `{"status":"REVIEWING"}`, `{"status":"RESOLVED"}` 또는
-`{"status":"REJECTED"}`입니다. 접수된 신고는 검토 중 상태를 거쳐 종료합니다.
-운영자가 실제로 수행한 조치를 기록하는 API이며, 콘텐츠 제재 또는 사용자 제재는 운영자가 별도로 수행합니다.
+## 신고 운영 API
 
-### 공개 HTTPS API
+EC2의 사설 API 포트에서 아래 경로를 사용합니다. 공개 Nginx는 `/internal/` 접근을
+차단합니다. 각 요청에 `X-DALM-Moderation-Key` 헤더를 전달합니다.
+`DALM_MODERATION_OPERATOR_KEYS_JSON`에 운영자 ID별 고유 키를 JSON으로 설정하면 감사
+기록에 운영자 ID가 남습니다. 기존 `DALM_MODERATION_API_KEY`로 호출한 작업은
+`shared-key`로 기록됩니다. 키는 운영 환경 파일에 저장합니다.
 
-관리 권한이 있는 API 도메인의 DNS를 EC2로 연결하고 보안 그룹에 TCP 443을
-허용합니다. EC2의 배포 환경에서 `DALM_API_HOST`에 그 도메인을 설정합니다.
-Caddy가 공개 인증서를 발급·갱신하고 인증서 상태는 Docker 볼륨에 보관합니다.
-기존 Nginx의 HTTP 포트와 HTTPS 설치가 겹치지 않도록 Caddy는 443만 사용합니다.
+| 요청 | 동작 |
+| --- | --- |
+| `GET /internal/v1/reports` | 신고 목록 조회. `status`, `size`, `cursor` 지원 |
+| `GET /internal/v1/reports/{report_id}` | 신고 사유와 대상 사진·엽서·사용자 정보 조회 |
+| `GET /internal/v1/reports/{report_id}/image` | 대상 사진의 60초 유효 접근 URL로 이동 |
+| `PATCH /internal/v1/reports/{report_id}/status` | 본문의 `status`를 `REVIEWING`, `RESOLVED`, `REJECTED` 중 하나로 변경 |
+| `POST /internal/v1/reports/{report_id}/actions` | 검토 중 또는 조치 완료한 신고에 대해 본문 `action`으로 `RESTRICT_CONTENT` 또는 `RESTRICT_USER` 적용 |
 
-```bash
-cd deploy/aws
-docker compose -f compose.yaml -f compose.https.yaml config --quiet
-docker compose -f compose.yaml -f compose.https.yaml up -d --wait https
-curl --fail --silent --show-error "https://${DALM_API_HOST}/ready"
-```
+접수된 신고는 검토 중 상태를 거쳐 종료합니다. 제재를 적용한 뒤 상태를 종료하면
+신고자에게 결과 알림이 생성됩니다. 콘텐츠 제한은 앱에서 사진이나 엽서의 노출을
+차단하고 운영 검토용 증거를 보존합니다. 사용자 제재는 계정을 `RESTRICTED`로
+변경하고 기존 세션의 앱 API 접근 및 갱신을 차단합니다.
 
-외부 네트워크에서 인증서와 `/ready`를 확인한 뒤, 기존 HTTP 개발 클라이언트를
-교체하고 80번 공개 접근을 닫습니다. HTTP API가 필요한 환경은 별도로 운영합니다.
-이후 배포에서 위 서비스가 사용하는 프로젝트와 API 컨테이너를 유지합니다.
+목록·상세·사진 조회 승인 및 상태 변경·제재는 PostgreSQL의
+`moderation_audit_events`에 기록됩니다. 감사 로그에는 키나 콘텐츠 본문을 저장하지 않습니다.

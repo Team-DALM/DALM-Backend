@@ -117,3 +117,35 @@ def test_postcard_report_can_be_seen_in_my_history():
         "timeline": [{"status": "PENDING", "occurred_at": report["created_at"]}],
     }
     assert client.get(f"/v1/reports/{uuid4()}", headers=headers).status_code == 404
+
+
+def test_operator_credential_applies_account_restriction_to_existing_tokens():
+    dependency = FakeDependency()
+    target_id = uuid4()
+
+    class ModerationRepository:
+        async def enforce(self, report_id, operator_id, action):
+            assert operator_id == "moderator-1"
+            assert action == "RESTRICT_USER"
+            return target_id
+
+    app = create_app(
+        Settings(jwt_secret=SETTINGS.jwt_secret, moderation_operator_keys=(("moderator-1", "test-key"),)),
+        database=dependency, cache=dependency, refresh_store=InMemoryRefreshTokenStore(),
+    )
+    app.dependency_overrides[get_report_repository] = ModerationRepository
+    client = TestClient(app)
+    tokens = asyncio.run(app.state.token_service.issue_pair(str(target_id)))
+    action_url = f"/internal/v1/reports/{uuid4()}/actions"
+    payload = {"action": "RESTRICT_USER"}
+
+    assert client.post(action_url, json=payload).status_code == 401
+    assert client.post(
+        action_url, headers={"X-DALM-Moderation-Key": "test-key"}, json=payload,
+    ).status_code == 204
+    restricted = client.get("/v1/reports", headers={"Authorization": f"Bearer {tokens.access_token}"})
+    assert restricted.status_code == 403
+    assert restricted.json()["error"]["code"] == "ACCOUNT_RESTRICTED"
+    assert client.post(
+        "/v1/auth/refresh", json={"refresh_token": tokens.refresh_token},
+    ).status_code == 403

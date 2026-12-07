@@ -191,3 +191,21 @@ APNs 인증 설정도 필요합니다. 기존 배포 절차가 DB 마이그레�
 요청 본문은 `{"status":"REVIEWING"}`, `{"status":"RESOLVED"}` 또는
 `{"status":"REJECTED"}`입니다. 접수된 신고는 검토 중 상태를 거쳐 종료합니다.
 운영자가 실제로 수행한 조치를 기록하는 API이며, 콘텐츠 제재 또는 사용자 제재는 운영자가 별도로 수행합니다.
+
+### 공개 HTTPS API
+
+관리 권한이 있는 API 도메인의 DNS를 EC2로 연결하고 보안 그룹에 TCP 443을
+허용합니다. EC2의 배포 환경에서 `DALM_API_HOST`에 그 도메인을 설정합니다.
+Caddy가 공개 인증서를 발급·갱신하고 인증서 상태는 Docker 볼륨에 보관합니다.
+기존 Nginx의 HTTP 포트와 HTTPS 설치가 겹치지 않도록 Caddy는 443만 사용합니다.
+
+```bash
+cd deploy/aws
+docker compose -f compose.yaml -f compose.https.yaml config --quiet
+docker compose -f compose.yaml -f compose.https.yaml up -d --wait https
+curl --fail --silent --show-error "https://${DALM_API_HOST}/ready"
+```
+
+외부 네트워크에서 인증서와 `/ready`를 확인한 뒤, 기존 HTTP 개발 클라이언트를
+교체하고 80번 공개 접근을 닫습니다. HTTP API가 필요한 환경은 별도로 운영합니다.
+이후 배포에서 위 서비스가 사용하는 프로젝트와 API 컨테이너를 유지합니다.

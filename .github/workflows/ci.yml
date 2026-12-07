@@ -48,6 +48,8 @@ jobs:
           trap 'rm -f deploy/aws/.env' EXIT
           docker compose --env-file deploy/aws/.env -f deploy/aws/compose.yaml config --quiet
           docker compose -f deploy/aws/postgres/compose.yaml config --quiet
+          DALM_IMAGE_TAG=ci DALM_API_HOST=api.example.invalid docker compose --env-file deploy/aws/.env -f deploy/aws/compose.yaml -f deploy/aws/compose.https.yaml config --quiet
+          docker run --rm -e DALM_API_HOST=api.example.invalid -v "$PWD/deploy/aws/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile --validate >/dev/null
           bash -n deploy/aws/deploy.sh
           python -m py_compile deploy/aws/auto_deploy.py deploy/aws/backup.py deploy/aws/migrate_postgres.py
           bash -n deploy/aws/install-ops.sh

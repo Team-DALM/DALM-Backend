@@ -817,9 +817,12 @@ class PostcardRepository:
         return owner == user_id, deleted.is_(None), visibility, ~_postcard_blocked()
 
     async def count(
-        self, user_id: UUID, *, mailbox: str, hidden: bool = False, month: date | None = None
+        self, user_id: UUID, *, mailbox: str, hidden: bool = False,
+        month: date | None = None, match_id: UUID | None = None,
     ) -> int:
         query = select(func.count(Postcard.id)).where(*self._mailbox_filters(user_id, mailbox, hidden))
+        if match_id is not None:
+            query = query.where(Postcard.match_id == match_id)
         if month is not None:
             seoul = ZoneInfo("Asia/Seoul")
             next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
@@ -837,6 +840,7 @@ class PostcardRepository:
         size: int,
         cursor: tuple[datetime, UUID] | None,
         hidden: bool = False,
+        match_id: UUID | None = None,
     ) -> list[PostcardRow]:
         query = (
             self._row_query(user_id)
@@ -844,6 +848,8 @@ class PostcardRepository:
             .order_by(Postcard.sent_at.desc(), Postcard.id.desc())
             .limit(size + 1)
         )
+        if match_id is not None:
+            query = query.where(Postcard.match_id == match_id)
         if cursor:
             sent_at, postcard_id = cursor
             query = query.where(
@@ -928,6 +934,12 @@ class NotificationPreferenceRepository:
             item.user_id = user_id
             item.platform = platform
             item.last_used_at = datetime.now(UTC)
+        await self._session.commit()
+
+    async def unregister_device(self, user_id: UUID, token: str) -> None:
+        await self._session.execute(
+            delete(DeviceToken).where(DeviceToken.user_id == user_id, DeviceToken.token == token)
+        )
         await self._session.commit()
 
     async def get_settings(self, user_id: UUID) -> NotificationSetting:

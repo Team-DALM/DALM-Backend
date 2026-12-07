@@ -52,10 +52,14 @@ class FakePostcardRepository:
 
     async def list(self, user_id, **kwargs):
         assert user_id == USER_ID
-        return [item for item in self.rows if (item.id in self.hidden_ids) == kwargs["hidden"]]
+        return [
+            item for item in self.rows
+            if (item.id in self.hidden_ids) == kwargs["hidden"]
+            and (kwargs.get("match_id") is None or item.match_id == kwargs["match_id"])
+        ]
 
-    async def count(self, user_id, *, mailbox, hidden):
-        return len(await self.list(user_id, mailbox=mailbox, hidden=hidden))
+    async def count(self, user_id, *, mailbox, hidden, match_id=None):
+        return len(await self.list(user_id, mailbox=mailbox, hidden=hidden, match_id=match_id))
 
     async def set_visibility(self, user_id, postcard_id, *, hidden):
         assert user_id == USER_ID
@@ -143,6 +147,23 @@ def test_list_postcards_uses_cursor_pagination():
     assert data["total_count"] == 3
     assert data["has_next"] is True
     assert data["next_cursor"]
+
+
+def test_list_postcards_for_one_match_counts_only_that_match():
+    repository = FakePostcardRepository()
+    wanted, other = row(), row(1)
+    repository.rows = [wanted, other]
+    client, headers, _ = make_client(repository)
+
+    for folder in ("received", "sent"):
+        response = client.get(
+            f"/v1/postcards/{folder}", headers=headers,
+            params={"match_id": str(wanted.match_id)},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert [item["id"] for item in data["items"]] == [str(wanted.id)]
+        assert data["total_count"] == 1
 
 
 def test_read_and_delete_postcard():

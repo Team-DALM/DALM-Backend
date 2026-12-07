@@ -131,7 +131,7 @@ AWS 근거: [조건부 객체 쓰기](https://docs.aws.amazon.com/boto3/latest/r
 ## 7. HTTP 공개와 자동 배포
 
 SSM에서 아래 명령으로 Nginx gateway를 실행합니다. API 8000은 계속 localhost 전용입니다.
-Nginx는 사진 업로드를 위해 12MiB 요청을 허용하며 `/internal/` 경로는 외부에서 404입니다.
+Nginx는 사진 업로드 요청 본문을 32 MiB까지 허용하며 `/internal/` 경로는 외부에서 404입니다.
 
 ```bash
 cd /opt/dalm/backend/deploy/aws

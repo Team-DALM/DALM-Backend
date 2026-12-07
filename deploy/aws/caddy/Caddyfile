@@ -1,0 +1,17 @@
+{
+	auto_https disable_redirects
+}
+
+{$DALM_API_HOST} {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	@private path /internal /internal/*
+	respond @private 404
+	request_body {
+		max_size 33554432
+	}
+	reverse_proxy api:8000
+}

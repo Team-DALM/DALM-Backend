@@ -30,6 +30,9 @@ class FakeRepository:
             postcard_enabled=True,
             search_expired_enabled=True,
             system_enabled=True,
+            reminder_time=None,
+            quiet_start=None,
+            quiet_end=None,
         )
 
     async def register_device(self, user_id, token, platform):
@@ -74,11 +77,12 @@ def test_get_and_patch_notification_settings():
     updated = client.patch(
         "/v1/notification-settings",
         headers=headers,
-        json={"match_enabled": False, "postcard_enabled": False},
+        json={"match_enabled": False, "postcard_enabled": False, "reminder_time": "21:00"},
     )
     assert initial.json()["data"]["match_enabled"] is True
     assert updated.json()["data"]["match_enabled"] is False
     assert repository.settings.postcard_enabled is False
+    assert updated.json()["data"]["reminder_time"] == "21:00"
 
 
 def test_empty_settings_patch_is_rejected():
@@ -86,3 +90,27 @@ def test_empty_settings_patch_is_rejected():
     response = client.patch("/v1/notification-settings", headers=headers, json={})
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "EMPTY_NOTIFICATION_SETTINGS"
+
+
+def test_quiet_hours_resume_next_morning():
+    from datetime import UTC, datetime
+
+    from app.push import quiet_hours_end
+
+    # 23:00, 07:59 and 08:00 in Seoul.
+    start = datetime(2026, 12, 7, 14, tzinfo=UTC)
+    just_before_end = datetime(2026, 12, 7, 22, 59, tzinfo=UTC)
+    end = datetime(2026, 12, 7, 23, tzinfo=UTC)
+    assert quiet_hours_end(start, "23:00", "08:00") == end
+    assert quiet_hours_end(just_before_end, "23:00", "08:00") == end
+    assert quiet_hours_end(end, "23:00", "08:00") is None
+
+
+def test_reminder_time_can_be_cleared():
+    client, headers, repository = make_client()
+    repository.settings.reminder_time = "21:00"
+    response = client.patch(
+        "/v1/notification-settings", headers=headers, json={"reminder_time": None}
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["reminder_time"] is None

@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, Query, Response, Uploa
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from redis.exceptions import RedisError
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,7 +47,7 @@ from app.errors import (
     request_validation_error_handler,
 )
 from app.kakao import KakaoClient
-from app.models import Notification, Report
+from app.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation, Report
 from app.photo_embeddings import PhotoEmbeddingData
 from app.photo_storage import (
     PhotoStorage,
@@ -95,6 +96,8 @@ from app.schemas import (
     NotificationData,
     NotificationListData,
     NotificationSettingsData,
+    PeakRegistrationTimeRange,
+    PhotoAnalysisProgress,
     PhotoEmbeddingResultRequest,
     PhotoRejection,
     PhotoValidationClaimData,
@@ -114,6 +117,7 @@ from app.schemas import (
     ReportData,
     ReportDetailData,
     ReportListData,
+    ReportTimelineEvent,
     SendPostcardRequest,
     TodayPhoto,
     TodayPhotoData,
@@ -121,6 +125,7 @@ from app.schemas import (
     UnviewedMatch,
     UnviewedMatchData,
     UpdateNotificationSettingsRequest,
+    UpdateReportStatusRequest,
     UserProfile,
     UserStats,
     ViewedMatchData,
@@ -529,6 +534,7 @@ def create_app(
                 id=today_photo.id,
                 image_url=today_photo.image_url,
                 captured_at=today_photo.registered_at,
+                search_candidate_count=getattr(today_photo, "search_candidate_count", None),
                 search_day=(
                     max(1, 8 - (remaining_days(today_photo.search_expires_at) or 7))
                     if today_photo.status == "SEARCHING"
@@ -543,6 +549,7 @@ def create_app(
                 id=photo.id,
                 image_url=photo.image_url,
                 captured_at=photo.registered_at,
+                search_candidate_count=getattr(photo, "search_candidate_count", None),
                 search_day=max(1, 8 - (remaining_days(photo.search_expires_at) or 7)),
             )
             for photo in searching[:3]
@@ -553,6 +560,7 @@ def create_app(
                 photo_id=unviewed_match.my_photo_id,
                 photo_image_url=unviewed_match.partner_image_url,
                 matched_at=unviewed_match.matched_at,
+                distance_km=unviewed_match.distance_km,
             )
             if unviewed_match
             else None
@@ -627,7 +635,15 @@ def create_app(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
         repository: Annotated[HomeRepository, Depends(get_home_repository)],
         storage: Annotated[PhotoStorage, Depends(get_photo_storage)],
+        latitude_cell: Annotated[int | None, Form(
+            ge=-900, le=900, description="위치 공유 동의 시 0.1도 단위 위도 셀",
+        )] = None,
+        longitude_cell: Annotated[int | None, Form(
+            ge=-1800, le=1800, description="위치 공유 동의 시 0.1도 단위 경도 셀",
+        )] = None,
     ) -> ApiResponse[CreatePhotoData]:
+        if (latitude_cell is None) != (longitude_cell is None):
+            raise ApiError(422, "INCOMPLETE_LOCATION", "위도와 경도를 함께 전달해주세요.")
         photo_id = uuid4()
         user_id = authenticated_user_id(claims)
         raw = await image.read(resolved_settings.photo_max_bytes + 1)
@@ -650,6 +666,8 @@ def create_app(
                 checksum=processed.checksum,
                 registered_date=datetime.now(ZoneInfo("Asia/Seoul")).date(),
                 mock_passed=resolved_settings.mock_validation_on_upload,
+                latitude_cell=latitude_cell,
+                longitude_cell=longitude_cell,
             )
         except Exception:
             with suppress(Exception):
@@ -901,6 +919,8 @@ def create_app(
                     match_id=match.match_id if match else None,
                     partner_image_url=match.partner_image_url if match else None,
                     matched_at=match.matched_at if match else None,
+                    distance_km=match.distance_km if match else None,
+                    search_candidate_count=getattr(photo, "search_candidate_count", None),
                 ),
             )
         )
@@ -946,8 +966,50 @@ def create_app(
                 match_id=match.match_id if match else None,
                 partner_image_url=match.partner_image_url if match else None,
                 matched_at=match.matched_at if match else None,
+                distance_km=match.distance_km if match else None,
+                search_candidate_count=getattr(photo, "search_candidate_count", None),
             )
         )
+
+    @app.get(
+        "/v1/photos/{photo_id}/analysis-progress",
+        response_model=ApiResponse[PhotoAnalysisProgress],
+        tags=["Photos"],
+        summary="사진 분석 작업 단계 조회",
+        description="내 사진의 검증과 이미지 특징 추출 상태, 완료한 단계 기준 진행률을 반환합니다.",
+    )
+    async def get_analysis_progress(
+        photo_id: UUID,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        session: Annotated[AsyncSession, Depends(get_session)],
+    ) -> ApiResponse[PhotoAnalysisProgress]:
+        user_id = authenticated_user_id(claims)
+        row = (await session.execute(
+            select(PhotoValidation.status, PhotoEmbeddingJob.status, Photo.status)
+            .select_from(Photo)
+            .outerjoin(PhotoValidation, PhotoValidation.photo_id == Photo.id)
+            .outerjoin(PhotoEmbeddingJob, PhotoEmbeddingJob.photo_id == Photo.id)
+            .where(
+                Photo.id == photo_id,
+                Photo.user_id == user_id,
+                Photo.status != "DELETED",
+            )
+        )).one_or_none()
+        if row is None:
+            raise ApiError(404, "PHOTO_NOT_FOUND", "사진을 찾을 수 없습니다.")
+        validation, embedding, photo_status = row
+        if photo_status == "REJECTED" and validation in {None, "PENDING", "PROCESSING"}:
+            validation = "FAILED"
+        progress = None
+        if embedding == "COMPLETED":
+            progress = 100
+        elif validation == "PASSED" or embedding is not None:
+            progress = 50
+        elif validation is not None:
+            progress = 0
+        return ApiResponse(data=PhotoAnalysisProgress(
+            validation_status=validation, embedding_status=embedding, progress_percent=progress,
+        ))
 
     @app.delete(
         "/v1/photos/{photo_id}",
@@ -1029,6 +1091,7 @@ def create_app(
                         match_id=photo.match_id,
                         matched_at=photo.matched_at,
                         hidden=photo.hidden,
+                        search_candidate_count=photo.search_candidate_count,
                         postcard_permission=photo.postcard_permission,
                     )
                     for photo in page
@@ -1036,6 +1099,7 @@ def create_app(
                 searching_count=counts.searching,
                 matched_count=counts.matched,
                 expired_count=counts.expired,
+                hidden_count=counts.hidden,
                 next_cursor=next_cursor,
                 has_next=has_next,
             )
@@ -1068,11 +1132,15 @@ def create_app(
         except ValueError as exc:
             raise ApiError(422, "INVALID_MONTH", "유효한 조회 월을 입력해주세요.") from exc
 
-        photos = await repository.list_monthly_photo_features(
-            authenticated_user_id(claims), start
+        user_id = authenticated_user_id(claims)
+        photos = await repository.list_monthly_photo_features(user_id, start)
+        counts = await repository.count_moments(
+            user_id, today=datetime.now(timezone).date(), exclude_today=False, month=start
         )
+        received_postcard_count = await repository.count_monthly_received_postcards(user_id, start)
         hours: Counter[int] = Counter()
         features: defaultdict[str, Counter[str]] = defaultdict(Counter)
+        photos_by_feature: Counter[str] = Counter()
         analyzed = 0
         for registered_at, labels in photos:
             hours[registered_at.astimezone(timezone).hour] += 1
@@ -1083,12 +1151,40 @@ def create_app(
             analyzed += bool(photo_features)
             for feature, tags in photo_features.items():
                 features[feature].update(set(tags))
+                photos_by_feature[feature] += 1
+        peak_time_range = None
+        if hours:
+            start_hour = max(
+                range(0, 24, 3),
+                key=lambda start: sum(hours[hour] for hour in range(start, start + 3)),
+            )
+            peak_time_range = PeakRegistrationTimeRange(
+                start_time=f"{start_hour:02d}:00",
+                end_time=f"{start_hour + 3:02d}:00",
+            )
+        scene_counts = features.get("scene")
+        if scene_counts:
+            top_scene = min(scene_counts, key=lambda tag: (-scene_counts[tag], tag))
+            summary_text = f"이번 달에는 ‘{top_scene}’ 장면을 가장 많이 담았어요."
+        else:
+            summary_text = "이번 달에 담은 장면의 특징을 분석했어요." if analyzed else None
         return ApiResponse(data=MonthlyMomentSummaryData(
+            summary_text=summary_text,
             month=start.isoformat()[:7],
             photo_count=len(photos),
+            matched_count=counts.matched,
+            received_postcard_count=received_postcard_count,
             analyzed_photo_count=analyzed,
             registration_hours=dict(hours),
+            peak_registration_time_range=peak_time_range,
             feature_counts=dict(features),
+            feature_percentages={
+                feature: {
+                    tag: round(count * 100 / photos_by_feature[feature])
+                    for tag, count in tags.items()
+                }
+                for feature, tags in features.items()
+            },
         ))
 
     @app.get(
@@ -1143,6 +1239,7 @@ def create_app(
             partner=MatchPartner(id=row.partner_id, nickname=row.partner_nickname),
             explanation=row.explanation,
             similarity_scores=row.similarity_scores,
+            distance_km=row.distance_km,
             matched_at=row.matched_at,
             hidden=row.hidden,
             postcard_permission=row.postcard_permission,
@@ -1253,14 +1350,16 @@ def create_app(
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
     ) -> ApiResponse[ReportListData]:
-        rows = await repository.list(
-            authenticated_user_id(claims), size=size, cursor=decode_cursor(cursor)
-        )
+        user_id = authenticated_user_id(claims)
+        rows = await repository.list(user_id, size=size, cursor=decode_cursor(cursor))
         has_next = len(rows) > size
         page = rows[:size]
         next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_next else None
         return ApiResponse(data=ReportListData(
-            items=[report_data(row) for row in page], next_cursor=next_cursor, has_next=has_next
+            items=[report_data(row) for row in page],
+            total_count=await repository.count(user_id),
+            next_cursor=next_cursor,
+            has_next=has_next,
         ))
 
     @app.get(
@@ -1278,9 +1377,38 @@ def create_app(
         report = await repository.get(authenticated_user_id(claims), report_id)
         if report is None:
             raise ApiError(404, "REPORT_NOT_FOUND", "신고를 찾을 수 없습니다.")
+        timeline = [ReportTimelineEvent(status="PENDING", occurred_at=report.created_at)]
+        if getattr(report, "review_started_at", None):
+            timeline.append(ReportTimelineEvent(
+                status="REVIEWING", occurred_at=report.review_started_at,
+            ))
+        if getattr(report, "resolved_at", None):
+            timeline.append(ReportTimelineEvent(
+                status=report.status, occurred_at=report.resolved_at,
+            ))
         return ApiResponse(data=ReportDetailData(
-            **report_data(report).model_dump(), detail=report.detail
+            **report_data(report).model_dump(), detail=report.detail, timeline=timeline,
         ))
+
+    @app.patch(
+        "/internal/v1/reports/{report_id}/status",
+        status_code=status.HTTP_204_NO_CONTENT,
+        include_in_schema=False,
+    )
+    async def update_report_status(
+        report_id: UUID,
+        request: UpdateReportStatusRequest,
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+        moderation_key: Annotated[str | None, Header(alias="X-DALM-Moderation-Key")] = None,
+    ) -> None:
+        expected_key = resolved_settings.moderation_api_key
+        if expected_key is None:
+            raise ApiError(503, "MODERATION_NOT_CONFIGURED", "신고 처리 인증이 설정되지 않았습니다.")
+        if moderation_key is None or not hmac.compare_digest(
+            moderation_key.encode(), expected_key.encode(),
+        ):
+            raise ApiError(401, "INVALID_MODERATION_KEY", "신고 처리 인증에 실패했습니다.")
+        await repository.update_status(report_id, request.status)
 
     @app.get(
         "/v1/blocks",
@@ -1295,9 +1423,8 @@ def create_app(
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
     ) -> ApiResponse[BlockedUserListData]:
-        rows = await repository.list_blocks(
-            authenticated_user_id(claims), size=size, cursor=decode_cursor(cursor)
-        )
+        user_id = authenticated_user_id(claims)
+        rows = await repository.list_blocks(user_id, size=size, cursor=decode_cursor(cursor))
         has_next = len(rows) > size
         page = rows[:size]
         next_cursor = (
@@ -1316,6 +1443,7 @@ def create_app(
                     )
                     for row in page
                 ],
+                total_count=await repository.count_blocks(user_id),
                 next_cursor=next_cursor,
                 has_next=has_next,
             )
@@ -1488,6 +1616,7 @@ def create_app(
         return ApiResponse(
             data=PostcardListData(
                 items=[postcard_data(row) for row in page],
+                total_count=await repository.count(user_id, mailbox=mailbox, hidden=hidden),
                 next_cursor=next_cursor,
                 has_next=has_next,
             )
@@ -1602,6 +1731,9 @@ def create_app(
             postcard_enabled=settings.postcard_enabled,
             search_expired_enabled=settings.search_expired_enabled,
             system_enabled=settings.system_enabled,
+            reminder_time=settings.reminder_time,
+            quiet_start=settings.quiet_start,
+            quiet_end=settings.quiet_end,
         )
 
     @app.post(
@@ -1646,7 +1778,10 @@ def create_app(
         response_model=ApiResponse[NotificationSettingsData],
         tags=["Notifications"],
         summary="알림 설정 변경",
-        description="전달한 알림 유형의 수신 설정만 선택적으로 변경합니다.",
+        description=(
+            "전달한 설정만 변경합니다. 알림 시각은 한국 시간 HH:MM이며, "
+            "기록 알림 시각 또는 방해 금지의 두 시각을 null로 보내면 해당 설정을 해제합니다."
+        ),
     )
     async def update_notification_settings(
         request: UpdateNotificationSettingsRequest,
@@ -1656,7 +1791,10 @@ def create_app(
             Depends(get_notification_preference_repository),
         ],
     ) -> ApiResponse[NotificationSettingsData]:
-        values = request.model_dump(exclude_none=True)
+        values = {
+            name: value for name, value in request.model_dump(exclude_unset=True).items()
+            if value is not None or name in {"reminder_time", "quiet_start", "quiet_end"}
+        }
         if not values:
             raise ApiError(422, "EMPTY_NOTIFICATION_SETTINGS", "변경할 알림 설정을 입력해주세요.")
         settings = await repository.update_settings(authenticated_user_id(claims), values)

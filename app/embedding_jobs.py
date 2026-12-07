@@ -4,14 +4,14 @@ import math
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
 from app.match_ranking import FeatureScores, MatchCandidate, rank_candidates
 from app.matching import SqlMatchFinalizationStore, finalize_match
-from app.models import Photo, PhotoEmbedding, PhotoEmbeddingJob
+from app.models import MatchParticipant, Photo, PhotoEmbedding, PhotoEmbeddingJob
 from app.photo_embeddings import PhotoEmbeddingData, SqlPhotoEmbeddingStore
 
 
@@ -169,11 +169,23 @@ async def orchestrate_match(session: AsyncSession, photo_id: UUID) -> UUID | Non
     if source is None:
         return None
     source_data = _data(source)
-    candidates = await SqlPhotoEmbeddingStore(session).list_candidates(photo_id)
+    try:
+        candidates = await SqlPhotoEmbeddingStore(session).list_candidates(photo_id)
+    except ApiError as exc:
+        if exc.code != "PHOTO_NOT_SEARCHING":
+            raise
+        return await session.scalar(
+            select(MatchParticipant.match_id).where(MatchParticipant.photo_id == photo_id)
+        )
     by_id = {candidate.photo_id: candidate for candidate in candidates}
     ranked = rank_candidates(
         [MatchCandidate(item.photo_id, score_embeddings(source_data, item.embedding)) for item in candidates]
     )
+    await session.execute(
+        update(Photo).where(Photo.id == photo_id, Photo.status == "SEARCHING")
+        .values(search_candidate_count=len(candidates))
+    )
+    await session.commit()
     for item in ranked:
         candidate = by_id[item.photo_id]
         explanation = _explanation(item.scores)
@@ -184,6 +196,7 @@ async def orchestrate_match(session: AsyncSession, photo_id: UUID) -> UUID | Non
                     "composition": item.scores.composition,
                     "color": item.scores.color,
                     "mood": item.scores.mood,
+                    "overall": item.final_score,
                 }),
                 photo_id,
                 candidate.photo_id,

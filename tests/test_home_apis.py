@@ -100,7 +100,12 @@ class FakeHomeRepository:
     async def count_moments(self, user_id, **kwargs):
         assert user_id == USER_ID
         self.count_args = kwargs
-        return MomentCounts(searching=3, matched=2, expired=3)
+        return MomentCounts(searching=3, matched=2, expired=3, hidden=1)
+
+    async def count_monthly_received_postcards(self, user_id, month):
+        assert user_id == USER_ID
+        assert month == date(2026, 12, 1)
+        return 4
 
     async def get_next_unviewed_match(self, user_id, today):
         assert user_id == USER_ID
@@ -267,6 +272,7 @@ def test_searching_moments_exclude_today_and_paginate() -> None:
     assert data["next_cursor"] is not None
     assert data["searching_count"] == 3
     assert data["matched_count"] == 2
+    assert data["hidden_count"] == 1
     assert data["expired_count"] == 3
     assert repository.list_args["exclude_today"] is True
     assert repository.list_args["size"] == 2
@@ -514,8 +520,13 @@ def test_monthly_summary_counts_actual_tags_and_seoul_hours() -> None:
     assert response.status_code == 200
     assert response.json()["data"] == {
         "month": "2026-12",
+        "summary_text": "이번 달에는 ‘창가’ 장면을 가장 많이 담았어요.",
         "photo_count": 2,
+        "matched_count": 2,
+        "received_postcard_count": 4,
         "analyzed_photo_count": 1,
         "registration_hours": {"21": 2},
+        "peak_registration_time_range": {"start_time": "21:00", "end_time": "24:00"},
         "feature_counts": {"scene": {"창가": 1}},
+        "feature_percentages": {"scene": {"창가": 100}},
     }

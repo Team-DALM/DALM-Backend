@@ -100,6 +100,9 @@ class Photo(Base):
     registered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    latitude_cell: Mapped[int | None]
+    longitude_cell: Mapped[int | None]
+    search_candidate_count: Mapped[int | None]
     search_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rejection_code: Mapped[str | None] = mapped_column(String(50))
     rejection_message: Mapped[str | None] = mapped_column(String(200))
@@ -238,6 +241,8 @@ class Report(Base):
     target_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), index=True)
     reason_code: Mapped[str] = mapped_column(String(50))
     detail: Mapped[str | None] = mapped_column(Text)
+    review_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20), default="PENDING")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -309,3 +314,7 @@ class NotificationSetting(Base):
     postcard_enabled: Mapped[bool] = mapped_column(default=True)
     search_expired_enabled: Mapped[bool] = mapped_column(default=True)
     system_enabled: Mapped[bool] = mapped_column(default=True)
+    reminder_time: Mapped[str | None] = mapped_column(String(5))
+    quiet_start: Mapped[str | None] = mapped_column(String(5))
+    quiet_end: Mapped[str | None] = mapped_column(String(5))
+    last_reminder_date: Mapped[date | None]

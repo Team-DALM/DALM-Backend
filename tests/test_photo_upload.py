@@ -239,3 +239,18 @@ def test_inline_mock_upload_returns_searching_without_worker():
     assert response.status_code == 202
     assert response.json()["data"]["status"] == "SEARCHING"
     assert repository.created["mock_passed"] is True
+
+
+def test_photo_upload_stores_only_rounded_location_cells():
+    client, token, repository, _ = make_client()
+    response = client.post(
+        "/v1/photos",
+        headers=auth(token),
+        files={"image": ("photo.jpg", image_bytes(), "image/jpeg")},
+        data={"latitude_cell": "376", "longitude_cell": "1270"},
+    )
+    assert response.status_code == 202
+    assert repository.created["latitude_cell"] == 376
+    assert repository.created["longitude_cell"] == 1270
+    assert "latitude" not in repository.created
+    assert "longitude" not in repository.created

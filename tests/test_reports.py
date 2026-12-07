@@ -36,6 +36,10 @@ class FakeReportRepository:
         assert reporter_id == USER_ID
         return self.reports
 
+    async def count(self, reporter_id):
+        assert reporter_id == USER_ID
+        return len(self.reports)
+
     async def get(self, reporter_id, report_id):
         assert reporter_id == USER_ID
         return next((report for report in self.reports if report.id == report_id), None)
@@ -104,7 +108,12 @@ def test_postcard_report_can_be_seen_in_my_history():
     assert response.status_code == 201
     report = response.json()["data"]
     assert report["target_type"] == "POSTCARD"
-    assert client.get("/v1/reports", headers=headers).json()["data"]["items"] == [report]
+    history = client.get("/v1/reports", headers=headers).json()["data"]
+    assert history["items"] == [report]
+    assert history["total_count"] == 1
     detail = client.get(f"/v1/reports/{report['id']}", headers=headers)
-    assert detail.json()["data"] == {**report, "detail": None}
+    assert detail.json()["data"] == {
+        **report, "detail": None,
+        "timeline": [{"status": "PENDING", "occurred_at": report["created_at"]}],
+    }
     assert client.get(f"/v1/reports/{uuid4()}", headers=headers).status_code == 404

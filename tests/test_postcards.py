@@ -54,6 +54,9 @@ class FakePostcardRepository:
         assert user_id == USER_ID
         return [item for item in self.rows if (item.id in self.hidden_ids) == kwargs["hidden"]]
 
+    async def count(self, user_id, *, mailbox, hidden):
+        return len(await self.list(user_id, mailbox=mailbox, hidden=hidden))
+
     async def set_visibility(self, user_id, postcard_id, *, hidden):
         assert user_id == USER_ID
         if hidden:
@@ -137,6 +140,7 @@ def test_list_postcards_uses_cursor_pagination():
 
     data = response.json()["data"]
     assert len(data["items"]) == 2
+    assert data["total_count"] == 3
     assert data["has_next"] is True
     assert data["next_cursor"]
 

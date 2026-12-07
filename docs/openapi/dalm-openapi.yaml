@@ -250,6 +250,16 @@ paths:
                   type: string
                   format: binary
                   description: JPEG, PNG 또는 WEBP 형식의 4:5 이미지
+                latitude_cell:
+                  type: integer
+                  minimum: -900
+                  maximum: 900
+                  description: 위치 공유 동의 시 양쪽 셀을 함께 전달. 앱에서 위도에 10을 곱해 반올림한 정수
+                longitude_cell:
+                  type: integer
+                  minimum: -1800
+                  maximum: 1800
+                  description: 위치 공유 동의 시 양쪽 셀을 함께 전달. 앱에서 경도에 10을 곱해 반올림한 정수
       responses:
         '202':
           description: 사진 등록 및 검사 작업 접수
@@ -312,6 +322,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /photos/{photo_id}/analysis-progress:
+    parameters:
+      - $ref: '#/components/parameters/PhotoId'
+    get:
+      tags: [Photos]
+      summary: 사진 분석 작업 단계 조회
+      description: 본인 사진의 검증과 이미지 특징 추출 상태 및 완료 단계 기준 진행률을 조회합니다.
+      operationId: getPhotoAnalysisProgress
+      responses:
+        '200':
+          description: 분석 작업 상태
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PhotoAnalysisProgress'
+        '404':
+          $ref: '#/components/responses/PhotoNotFound'
 
   /photos/{photo_id}/image:
     parameters:
@@ -1184,6 +1217,7 @@ components:
         received_postcard_count:
           type: integer
           minimum: 0
+          description: 받은 엽서함에 표시되는 전체 엽서 수
 
     UserResponse:
       allOf:
@@ -1201,6 +1235,14 @@ components:
       type: object
       required: [id, status, image_url, registered_at]
       properties:
+        search_candidate_count:
+          type: [integer, 'null']
+          minimum: 0
+          description: 최근 탐색 실행에서 비교한 후보 수
+        distance_km:
+          type: [integer, 'null']
+          minimum: 0
+          description: 양쪽이 공유한 대략적 위치 간 거리. 10km 단위
         id:
           type: string
           format: uuid
@@ -1252,6 +1294,18 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+
+    PhotoAnalysisProgress:
+      type: object
+      required: [validation_status, embedding_status, progress_percent]
+      properties:
+        validation_status:
+          enum: [PENDING, PROCESSING, PASSED, REJECTED, FAILED, null]
+        embedding_status:
+          enum: [PENDING, PROCESSING, COMPLETED, FAILED, null]
+        progress_percent:
+          enum: [0, 50, 100, null]
+          description: 검증과 특징 추출의 완료 단계에 따른 진행률
 
     PhotoRejection:
       type: object
@@ -1325,6 +1379,10 @@ components:
       type: object
       required: [photo_id, image_url, status, registered_at]
       properties:
+        search_candidate_count:
+          type: [integer, 'null']
+          minimum: 0
+          description: 최근 탐색 실행에서 비교한 후보 수
         photo_id:
           type: string
           format: uuid
@@ -1368,7 +1426,7 @@ components:
 
     MomentListData:
       type: object
-      required: [items, searching_count, matched_count, expired_count, has_next]
+      required: [items, searching_count, matched_count, expired_count, hidden_count, has_next]
       properties:
         items:
           type: array
@@ -1386,6 +1444,10 @@ components:
           type: integer
           minimum: 0
           description: 전체 지나간(탐색 만료) 순간 수. 페이지네이션과 무관하며 exclude_today 조건은 적용됩니다.
+        hidden_count:
+          type: integer
+          minimum: 0
+          description: 전체 숨긴 순간 수. 페이지네이션과 무관하며 month와 exclude_today 조건은 적용됩니다.
         next_cursor:
           oneOf:
             - type: string
@@ -1405,6 +1467,10 @@ components:
       type: object
       required: [match_id, my_photo_id, my_image_url, partner_image_url, matched_at]
       properties:
+        distance_km:
+          type: [integer, 'null']
+          minimum: 0
+          description: 양쪽이 공유한 대략적 위치 간 거리. 10km 단위
         match_id:
           type: string
           format: uuid
@@ -1471,6 +1537,10 @@ components:
         - matched_at
         - postcard_permission
       properties:
+        distance_km:
+          type: [integer, 'null']
+          minimum: 0
+          description: 양쪽이 공유한 대략적 위치 간 거리. 10km 단위
         id:
           type: string
           format: uuid
@@ -1484,7 +1554,7 @@ components:
             - type: 'null'
         similarity_scores:
           type: [object, 'null']
-          description: 매칭 당시 장면·구도·색감·분위기 유사도 (0~1)
+          description: 매칭 당시 특징별 유사도와 저장된 종합 점수(overall) (0~1)
           additionalProperties:
             type: number
             minimum: 0
@@ -1641,12 +1711,16 @@ components:
 
     PostcardListData:
       type: object
-      required: [items, has_next]
+      required: [items, total_count, has_next]
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/Postcard'
+        total_count:
+          type: integer
+          minimum: 0
+          description: 요청한 엽서함과 숨김 조건에 해당하는 전체 엽서 수
         next_cursor:
           oneOf:
             - type: string
@@ -1670,6 +1744,8 @@ components:
         - MATCHED
         - POSTCARD_RECEIVED
         - SEARCH_EXPIRED
+        - RECORD_REMINDER
+        - REPORT_RESOLVED
         - SYSTEM
 
     Notification:
@@ -1749,6 +1825,18 @@ components:
     NotificationSettings:
       type: object
       properties:
+        reminder_time:
+          type: [string, 'null']
+          pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: 한국 시간 기준 기록 알림 시각. null이면 끔
+        quiet_start:
+          type: [string, 'null']
+          pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: 한국 시간 기준 방해 금지 시작 시각
+        quiet_end:
+          type: [string, 'null']
+          pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: 한국 시간 기준 방해 금지 종료 시각
         validation_enabled:
           type: boolean
         match_enabled:
@@ -1780,12 +1868,16 @@ components:
 
     BlockedUserListData:
       type: object
-      required: [items, has_next]
+      required: [items, total_count, has_next]
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/BlockedUser'
+        total_count:
+          type: integer
+          minimum: 0
+          description: 전체 차단 사용자 수
         next_cursor:
           oneOf:
             - type: string
@@ -1864,24 +1956,65 @@ components:
           properties:
             data:
               type: object
-              required: [month, photo_count, analyzed_photo_count, registration_hours, feature_counts]
+              required:
+                - month
+                - summary_text
+                - photo_count
+                - matched_count
+                - received_postcard_count
+                - analyzed_photo_count
+                - registration_hours
+                - peak_registration_time_range
+                - feature_counts
+                - feature_percentages
               properties:
+                summary_text:
+                  type: [string, 'null']
+                  description: AI 이미지 태그를 바탕으로 만든 월별 요약 문장
                 month:
                   type: string
                 photo_count:
                   type: integer
+                matched_count:
+                  type: integer
+                  minimum: 0
+                  description: 해당 월에 등록한 사진 중 숨기지 않은 발견 순간 수
+                received_postcard_count:
+                  type: integer
+                  minimum: 0
+                  description: 해당 월에 받은 엽서함에 도착한 엽서 수
                 analyzed_photo_count:
                   type: integer
                 registration_hours:
                   type: object
                   additionalProperties:
                     type: integer
+                peak_registration_time_range:
+                  type: [object, 'null']
+                  description: 한국 시간 기준 자정부터 나눈 3시간 구간 중 사진 등록 수가 가장 많은 구간. 동률이면 가장 이른 구간, 사진이 없으면 null
+                  required: [start_time, end_time]
+                  properties:
+                    start_time:
+                      type: string
+                      description: 시작 시각 (HH:MM, 포함)
+                    end_time:
+                      type: string
+                      description: 종료 시각 (HH:MM, 미포함). 자정은 24:00
                 feature_counts:
                   type: object
                   additionalProperties:
                     type: object
                     additionalProperties:
                       type: integer
+                feature_percentages:
+                  type: object
+                  description: 이미지 특징별 태그가 등장한 사진의 비율 (같은 특징에 태그가 있는 사진 기준)
+                  additionalProperties:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                      minimum: 0
+                      maximum: 100
 
     PostcardVisibilityResponse:
       allOf:
@@ -1907,10 +2040,21 @@ components:
               allOf:
                 - $ref: '#/components/schemas/Report'
                 - type: object
-                  required: [detail]
+                  required: [detail, timeline]
                   properties:
                     detail:
                       type: [string, 'null']
+                    timeline:
+                      type: array
+                      items:
+                        type: object
+                        required: [status, occurred_at]
+                        properties:
+                          status:
+                            type: string
+                          occurred_at:
+                            type: string
+                            format: date-time
 
     ReportListResponse:
       allOf:
@@ -1919,12 +2063,16 @@ components:
           properties:
             data:
               type: object
-              required: [items, next_cursor, has_next]
+              required: [items, total_count, next_cursor, has_next]
               properties:
                 items:
                   type: array
                   items:
                     $ref: '#/components/schemas/Report'
+                total_count:
+                  type: integer
+                  minimum: 0
+                  description: 내가 접수한 전체 신고 수
                 next_cursor:
                   type: [string, 'null']
                 has_next:

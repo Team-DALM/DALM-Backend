@@ -1,8 +1,11 @@
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from math import asin, cos, radians, sin, sqrt
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, delete, exists, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -25,6 +28,23 @@ from app.models import (
     UserTerm,
 )
 from app.notifications import TEMPLATES
+
+
+def approximate_distance_km(
+    first_latitude: int | None, first_longitude: int | None,
+    second_latitude: int | None, second_longitude: int | None,
+) -> int | None:
+    if (
+        first_latitude is None or first_longitude is None
+        or second_latitude is None or second_longitude is None
+    ):
+        return None
+    first_lat, second_lat = radians(first_latitude / 10), radians(second_latitude / 10)
+    longitude_delta = radians((second_longitude - first_longitude) / 10)
+    haversine = sin((second_lat - first_lat) / 2) ** 2 + (
+        cos(first_lat) * cos(second_lat) * sin(longitude_delta / 2) ** 2
+    )
+    return round(12742 * asin(sqrt(min(1.0, haversine))) / 10) * 10
 
 
 class UserRepository:
@@ -128,6 +148,10 @@ class UserRepository:
         user.bio = None
         user.profile_image_key = None
         user.withdrawn_at = datetime.now(UTC)
+        await self._session.execute(
+            update(Photo).where(Photo.user_id == user_id)
+            .values(latitude_cell=None, longitude_cell=None)
+        )
         await self._session.commit()
 
     async def get_stats(self, user_id: UUID) -> tuple[int, int, int]:
@@ -150,7 +174,10 @@ class UserRepository:
                 )
             ).scalar_one()
         )
-        return photo_count, match_count, 0
+        received_postcard_count = await PostcardRepository(self._session).count(
+            user_id, mailbox="received"
+        )
+        return photo_count, match_count, received_postcard_count
 
     async def _commit_profile_change(self) -> None:
         try:
@@ -168,6 +195,7 @@ class MatchCardRow:
     partner_image_url: str
     ai_title: str | None
     matched_at: datetime
+    distance_km: int | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +210,7 @@ class MomentRow:
     matched_at: datetime | None
     hidden: bool
     postcard_permission: str | None
+    search_candidate_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +218,7 @@ class MomentCounts:
     searching: int
     matched: int
     expired: int
+    hidden: int
 
 
 @dataclass(frozen=True)
@@ -209,6 +239,7 @@ class MatchDetailRow:
     hidden: bool
     postcard_permission: str
     similarity_scores: dict[str, float] | None = None
+    distance_km: int | None = None
 
 
 def resolve_postcard_permission(
@@ -338,6 +369,35 @@ class ReportRepository:
             select(Report).where(Report.id == report_id, Report.reporter_id == reporter_id)
         )
 
+    async def update_status(self, report_id: UUID, status: str) -> None:
+        report = await self._session.get(Report, report_id, with_for_update=True)
+        if report is None:
+            raise ApiError(404, "REPORT_NOT_FOUND", "신고를 찾을 수 없습니다.")
+        if report.status == status:
+            return
+        now = datetime.now(UTC)
+        if report.status == "PENDING" and status == "REVIEWING":
+            report.review_started_at = now
+        elif report.status == "REVIEWING" and status in {"RESOLVED", "REJECTED"}:
+            report.resolved_at = now
+            self._session.add(Notification(
+                user_id=report.reporter_id,
+                type="REPORT_RESOLVED",
+                title="신고 검토가 완료됐어요",
+                message="신고 내역에서 처리 결과를 확인해 주세요.",
+                target_type="REPORT",
+                target_id=report.id,
+            ))
+        else:
+            raise ApiError(409, "INVALID_REPORT_TRANSITION", "신고를 현재 상태에서 변경할 수 없습니다.")
+        report.status = status
+        await self._session.commit()
+
+    async def count(self, reporter_id: UUID) -> int:
+        return (await self._session.execute(
+            select(func.count(Report.id)).where(Report.reporter_id == reporter_id)
+        )).scalar_one()
+
 
 @dataclass(frozen=True)
 class BlockedUserRow:
@@ -373,6 +433,13 @@ class SafetyRepository:
             )
         rows = (await self._session.execute(query)).all()
         return [BlockedUserRow(row[0], row[1] or "알 수 없는 사용자", None, row[2]) for row in rows]
+
+    async def count_blocks(self, blocker_id: UUID) -> int:
+        return (await self._session.execute(
+            select(func.count(Block.blocked_id))
+            .join(User, User.id == Block.blocked_id)
+            .where(Block.blocker_id == blocker_id, User.status != "WITHDRAWN")
+        )).scalar_one()
 
     async def block(self, blocker_id: UUID, blocked_id: UUID) -> None:
         if blocker_id == blocked_id:
@@ -632,15 +699,8 @@ class PostcardRepository:
             raise ApiError(409, "POSTCARD_ALREADY_SENT", "이미 엽서를 보냈습니다.") from exc
         return await self.get(user_id, postcard.id)
 
-    async def list(
-        self,
-        user_id: UUID,
-        *,
-        mailbox: str,
-        size: int,
-        cursor: tuple[datetime, UUID] | None,
-        hidden: bool = False,
-    ) -> list[PostcardRow]:
+    @staticmethod
+    def _mailbox_filters(user_id: UUID, mailbox: str, hidden: bool):
         if mailbox == "received":
             owner, deleted, hidden_at = (
                 Postcard.receiver_id, Postcard.receiver_deleted_at, Postcard.receiver_hidden_at
@@ -650,9 +710,33 @@ class PostcardRepository:
                 Postcard.sender_id, Postcard.sender_deleted_at, Postcard.sender_hidden_at
             )
         visibility = hidden_at.is_not(None) if hidden else hidden_at.is_(None)
+        return owner == user_id, deleted.is_(None), visibility
+
+    async def count(
+        self, user_id: UUID, *, mailbox: str, hidden: bool = False, month: date | None = None
+    ) -> int:
+        query = select(func.count(Postcard.id)).where(*self._mailbox_filters(user_id, mailbox, hidden))
+        if month is not None:
+            seoul = ZoneInfo("Asia/Seoul")
+            next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+            query = query.where(
+                Postcard.sent_at >= datetime.combine(month, time.min, seoul),
+                Postcard.sent_at < datetime.combine(next_month, time.min, seoul),
+            )
+        return (await self._session.execute(query)).scalar_one()
+
+    async def list(
+        self,
+        user_id: UUID,
+        *,
+        mailbox: str,
+        size: int,
+        cursor: tuple[datetime, UUID] | None,
+        hidden: bool = False,
+    ) -> list[PostcardRow]:
         query = (
             self._row_query(user_id)
-            .where(owner == user_id, deleted.is_(None), visibility)
+            .where(*self._mailbox_filters(user_id, mailbox, hidden))
             .order_by(Postcard.sent_at.desc(), Postcard.id.desc())
             .limit(size + 1)
         )
@@ -738,14 +822,24 @@ class NotificationPreferenceRepository:
     async def get_settings(self, user_id: UUID) -> NotificationSetting:
         settings = await self._session.get(NotificationSetting, user_id)
         if settings is None:
-            settings = NotificationSetting(user_id=user_id)
-            self._session.add(settings)
+            await self._session.execute(
+                insert(NotificationSetting).values(user_id=user_id)
+                .on_conflict_do_nothing(index_elements=[NotificationSetting.user_id])
+            )
             await self._session.commit()
-            await self._session.refresh(settings)
+            settings = await self._session.get_one(NotificationSetting, user_id)
         return settings
 
-    async def update_settings(self, user_id: UUID, values: dict[str, bool]) -> NotificationSetting:
-        settings = await self.get_settings(user_id)
+    async def update_settings(self, user_id: UUID, values: dict[str, bool | str | None]) -> NotificationSetting:
+        await self.get_settings(user_id)
+        settings = await self._session.get_one(
+            NotificationSetting, user_id, with_for_update=True, populate_existing=True,
+        )
+        if "quiet_start" in values or "quiet_end" in values:
+            start = values.get("quiet_start", settings.quiet_start)
+            end = values.get("quiet_end", settings.quiet_end)
+            if (start is None) != (end is None) or (start is not None and start == end):
+                raise ApiError(422, "INVALID_QUIET_HOURS", "서로 다른 시작·종료 시각을 모두 지정해주세요.")
         for name, value in values.items():
             setattr(settings, name, value)
         await self._session.commit()
@@ -768,6 +862,8 @@ class HomeRepository:
             )
             .values(
                 status="REJECTED",
+                latitude_cell=None,
+                longitude_cell=None,
                 rejection_code="VALIDATION_TIMEOUT",
                 rejection_message="사진 확인이 지연됐습니다. 다시 등록해주세요.",
             )
@@ -799,6 +895,8 @@ class HomeRepository:
         checksum: str,
         registered_date: date,
         mock_passed: bool = False,
+        latitude_cell: int | None = None,
+        longitude_cell: int | None = None,
     ) -> Photo:
         user = await self._session.get(User, user_id)
         if user is None or user.status != "ACTIVE":
@@ -854,6 +952,8 @@ class HomeRepository:
             status="SEARCHING" if mock_passed else "VALIDATING",
             registered_date=registered_date,
             registered_at=now,
+            latitude_cell=latitude_cell,
+            longitude_cell=longitude_cell,
             search_expires_at=now + timedelta(days=7) if mock_passed else None,
         )
         self._session.add(photo)
@@ -927,6 +1027,7 @@ class HomeRepository:
             )
             raise ApiError(409, code, "현재 상태에서는 사진을 삭제할 수 없습니다.")
         photo.status = "DELETED"
+        photo.latitude_cell = photo.longitude_cell = None
         photo.deleted_at = datetime.now(UTC)
         await self._session.commit()
 
@@ -942,6 +1043,10 @@ class HomeRepository:
                 partner_photo.c.image_url,
                 Match.explanation,
                 Match.matched_at,
+                Photo.latitude_cell,
+                Photo.longitude_cell,
+                partner_photo.c.latitude_cell,
+                partner_photo.c.longitude_cell,
             )
             .join(mine, mine.match_id == Match.id)
             .join(Photo, Photo.id == mine.photo_id)
@@ -953,7 +1058,7 @@ class HomeRepository:
             .where(mine.user_id == user_id, mine.photo_id == photo_id)
         )
         row = result.one_or_none()
-        return MatchCardRow(*row) if row else None
+        return MatchCardRow(*row[:6], approximate_distance_km(*row[6:10])) if row else None
 
     async def list_searching_photos(
         self,
@@ -1010,6 +1115,9 @@ class HomeRepository:
         rows = (await self._session.execute(self._filter_moment_month(query, month))).all()
         return [(registered_at, labels) for registered_at, labels in rows]
 
+    async def count_monthly_received_postcards(self, user_id: UUID, month: date) -> int:
+        return await PostcardRepository(self._session).count(user_id, mailbox="received", month=month)
+
     async def list_moments(
         self,
         user_id: UUID,
@@ -1051,6 +1159,7 @@ class HomeRepository:
                 .order_by(Postcard.sent_at.desc(), Postcard.id.desc())
                 .limit(1)
                 .scalar_subquery(),
+                Photo.search_candidate_count,
             )
             .outerjoin(
                 participant,
@@ -1096,6 +1205,7 @@ class HomeRepository:
                 match_id=row[6],
                 matched_at=row[7],
                 hidden=row[8] is not None,
+                search_candidate_count=row[13],
                 postcard_permission=(
                     resolve_postcard_permission(
                         blocked=bool(row[11]),
@@ -1119,11 +1229,13 @@ class HomeRepository:
         month: date | None = None,
     ) -> MomentCounts:
         participant = aliased(MatchParticipant)
+        visible = participant.hidden_at.is_(None)
         query = (
             select(
-                func.count(case((Photo.status == "SEARCHING", 1))),
-                func.count(case((Photo.status == "MATCHED", 1))),
-                func.count(case((Photo.status == "EXPIRED", 1))),
+                func.count().filter(Photo.status == "SEARCHING", visible),
+                func.count().filter(Photo.status == "MATCHED", visible),
+                func.count().filter(Photo.status == "EXPIRED", visible),
+                func.count().filter(participant.hidden_at.is_not(None)),
             )
             .select_from(Photo)
             .outerjoin(
@@ -1133,14 +1245,13 @@ class HomeRepository:
             .where(
                 Photo.user_id == user_id,
                 Photo.deleted_at.is_(None),
-                participant.hidden_at.is_(None),
             )
         )
         query = self._filter_moment_month(query, month)
         if exclude_today:
             query = query.where(Photo.registered_date != today)
         row = (await self._session.execute(query)).one()
-        return MomentCounts(searching=int(row[0]), matched=int(row[1]), expired=int(row[2]))
+        return MomentCounts(searching=row[0], matched=row[1], expired=row[2], hidden=row[3])
 
     async def get_match_detail(self, user_id: UUID, match_id: UUID) -> MatchDetailRow | None:
         mine = aliased(MatchParticipant)
@@ -1183,6 +1294,10 @@ class HomeRepository:
                     .limit(1)
                     .scalar_subquery(),
                     Match.similarity_scores,
+                    my_photo.latitude_cell,
+                    my_photo.longitude_cell,
+                    partner_photo.latitude_cell,
+                    partner_photo.longitude_cell,
                 )
                 .join(mine, and_(mine.match_id == Match.id, mine.user_id == user_id))
                 .join(partner, and_(partner.match_id == Match.id, partner.user_id != user_id))
@@ -1210,6 +1325,7 @@ class HomeRepository:
             matched_at=row[12],
             hidden=row[13] is not None,
             similarity_scores=row[16],
+            distance_km=approximate_distance_km(*row[17:21]) if row[4] is None and row[8] is None and not row[14] else None,
             postcard_permission=resolve_postcard_permission(
                 blocked=bool(row[14]),
                 user_is_first_sender=(row[3], row[1]) <= (row[7], row[5]),
@@ -1301,6 +1417,10 @@ class HomeRepository:
                 partner_photo.c.image_url,
                 Match.explanation,
                 Match.matched_at,
+                Photo.latitude_cell,
+                Photo.longitude_cell,
+                partner_photo.c.latitude_cell,
+                partner_photo.c.longitude_cell,
             )
             .join(mine, mine.match_id == Match.id)
             .join(Photo, Photo.id == mine.photo_id)
@@ -1326,7 +1446,7 @@ class HomeRepository:
             .where(*filters)
         )
         count = int((await self._session.execute(count_query)).scalar_one())
-        return (MatchCardRow(*row) if row else None, count)
+        return (MatchCardRow(*row[:6], approximate_distance_km(*row[6:10])) if row else None, count)
 
     async def mark_match_viewed(self, user_id: UUID, match_id: UUID) -> datetime | None:
         result = await self._session.execute(
@@ -1467,6 +1587,7 @@ class PhotoValidationRepository:
             self._session.add(PhotoEmbeddingJob(photo_id=photo.id, status="PENDING"))
         else:
             photo.status = "REJECTED"
+            photo.latitude_cell = photo.longitude_cell = None
             photo.rejection_code = rejection_code
             photo.rejection_message = REJECTION_MESSAGES.get(
                 rejection_code or "", "사진 검증을 통과하지 못했습니다."
@@ -1533,6 +1654,7 @@ class PhotoValidationRepository:
             ).scalar_one()
             if photo.status == "VALIDATING":
                 photo.status = "REJECTED"
+                photo.latitude_cell = photo.longitude_cell = None
                 photo.rejection_code = "VALIDATION_FAILED"
                 photo.rejection_message = "사진을 확인하지 못했습니다. 잠시 후 다시 등록해주세요."
                 template = TEMPLATES["PHOTO_REJECTED"]

@@ -79,7 +79,7 @@ class UserStats(BaseModel):
 
     photo_count: int = Field(ge=0, description="등록한 전체 사진 수")
     match_count: int = Field(ge=0, description="성사된 전체 매칭 수")
-    received_postcard_count: int = Field(default=0, ge=0, description="받은 전체 엽서 수")
+    received_postcard_count: int = Field(default=0, ge=0, description="받은 엽서함에 표시되는 전체 엽서 수")
 
 
 class UserProfile(BaseModel):
@@ -121,6 +121,7 @@ class HomePhotoSummary(BaseModel):
     image_url: str = Field(description="사진 이미지 URL")
     captured_at: datetime = Field(description="사진 촬영 시각")
     search_day: int = Field(description="매칭 탐색 진행 일수", ge=1, le=7)
+    search_candidate_count: int | None = Field(default=None, ge=0, description="최근 탐색 실행에서 비교한 후보 수")
 
 
 class HomeMatchSummary(BaseModel):
@@ -300,6 +301,9 @@ class TodayPhoto(BaseModel):
         default=None,
         description="매칭 성사 시각",
     )
+    distance_km: int | None = Field(default=None, ge=0, description="양쪽이 공유한 대략적 위치 간 거리")
+    search_candidate_count: int | None = Field(default=None, ge=0, description="최근 탐색 실행에서 비교한 후보 수")
+
 
 
 class TodayPhotoData(BaseModel):
@@ -315,6 +319,7 @@ class MomentPhoto(BaseModel):
     photo_id: UUID = Field(description="사진 고유 ID")
     image_url: str = Field(description="사진 이미지 URL")
     ai_title: str | None = Field(default=None, description="AI가 생성한 사진 제목")
+    search_candidate_count: int | None = Field(default=None, ge=0, description="최근 탐색 실행에서 비교한 후보 수")
     status: str = Field(description="사진 처리 상태")
     registered_at: datetime = Field(description="사진 등록 시각")
     search_expires_at: datetime | None = Field(
@@ -351,16 +356,31 @@ class MomentListData(BaseModel):
     searching_count: int = Field(ge=0, description="전체 탐색 중 순간 수")
     matched_count: int = Field(ge=0, description="전체 발견(매칭 완료) 순간 수")
     expired_count: int = Field(ge=0, description="전체 지나간(탐색 만료) 순간 수")
+    hidden_count: int = Field(ge=0, description="전체 숨긴 순간 수")
     next_cursor: str | None = Field(description="다음 페이지 조회용 커서. 없으면 null")
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
 
+class PeakRegistrationTimeRange(BaseModel):
+    start_time: str = Field(description="시작 시각 (HH:MM, 포함)")
+    end_time: str = Field(description="종료 시각 (HH:MM, 미포함). 자정은 24:00")
+
+
 class MonthlyMomentSummaryData(BaseModel):
     month: str = Field(description="조회 월 (YYYY-MM)")
+    summary_text: str | None = Field(description="AI 이미지 태그를 바탕으로 만든 월별 요약 문장")
     photo_count: int = Field(ge=0, description="해당 월에 등록하고 검증을 통과한 사진 수")
+    matched_count: int = Field(ge=0, description="해당 월에 등록한 사진 중 숨기지 않은 발견 순간 수")
+    received_postcard_count: int = Field(ge=0, description="해당 월에 받은 엽서함에 도착한 엽서 수")
     analyzed_photo_count: int = Field(ge=0, description="분류 태그가 있는 사진 수")
     registration_hours: dict[int, int] = Field(description="한국 시간 기준 시간대별 사진 등록 수")
+    peak_registration_time_range: PeakRegistrationTimeRange | None = Field(
+        description="한국 시간 기준 등록 수가 가장 많은 3시간 구간. 동률이면 가장 이른 구간, 사진이 없으면 null"
+    )
     feature_counts: dict[str, dict[str, int]] = Field(description="이미지 특징별 태그 등장 사진 수")
+    feature_percentages: dict[str, dict[str, int]] = Field(
+        description="이미지 특징별 태그가 등장한 사진의 비율 (같은 특징에 태그가 있는 사진 기준, 0~100)"
+    )
 
 
 class UnviewedMatch(BaseModel):
@@ -372,6 +392,8 @@ class UnviewedMatch(BaseModel):
     partner_image_url: str = Field(description="매칭된 상대 사진 이미지 URL")
     ai_title: str | None = Field(default=None, description="AI가 생성한 매칭 제목")
     matched_at: datetime = Field(description="매칭 성사 시각")
+    distance_km: int | None = Field(default=None, ge=0, description="양쪽이 공유한 대략적 위치 간 거리")
+
 
 
 class UnviewedMatchData(BaseModel):
@@ -442,12 +464,35 @@ class ReportData(BaseModel):
     created_at: datetime = Field(description="신고 접수 시각")
 
 
+class ReportTimelineEvent(BaseModel):
+    status: str = Field(description="신고 처리 단계")
+    occurred_at: datetime = Field(description="처리 단계 변경 시각")
+
+
+class UpdateReportStatusRequest(BaseModel):
+    status: Literal["REVIEWING", "RESOLVED", "REJECTED"] = Field(description="변경할 신고 상태")
+
+
+class PhotoAnalysisProgress(BaseModel):
+    validation_status: Literal["PENDING", "PROCESSING", "PASSED", "REJECTED", "FAILED"] | None = Field(
+        description="사진 검증 작업 상태. 기록이 없으면 null"
+    )
+    embedding_status: Literal["PENDING", "PROCESSING", "COMPLETED", "FAILED"] | None = Field(
+        description="장면 특징 추출 작업 상태. 기록이 없으면 null"
+    )
+    progress_percent: Literal[0, 50, 100] | None = Field(
+        description="검증과 특징 추출의 완료 단계를 반영한 진행률. 작업 기록이 없으면 null"
+    )
+
+
 class ReportDetailData(ReportData):
     detail: str | None = Field(description="신고자가 입력한 상세 사유")
+    timeline: list[ReportTimelineEvent] = Field(description="시간순 신고 처리 단계")
 
 
 class ReportListData(BaseModel):
     items: list[ReportData] = Field(description="내가 접수한 신고 목록")
+    total_count: int = Field(ge=0, description="내가 접수한 전체 신고 수")
     next_cursor: str | None = Field(description="다음 페이지 커서")
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
@@ -469,7 +514,7 @@ class MatchDetailData(BaseModel):
     partner: MatchPartner | None = Field(description="매칭 상대 정보. 탈퇴한 경우 null")
     explanation: str = Field(description="두 사진이 매칭된 이유")
     similarity_scores: dict[str, float] | None = Field(
-        default=None, description="매칭 당시 장면·구도·색감·분위기 유사도 (0~1)"
+        default=None, description="매칭 당시 특징별 유사도와 저장된 종합 점수(overall) (0~1)"
     )
     matched_at: datetime = Field(description="매칭 성사 시각")
     hidden: bool = Field(description="내 순간 목록에서 숨김 처리되었는지 여부")
@@ -479,6 +524,8 @@ class MatchDetailData(BaseModel):
         "WAITING_FOR_REPLY",
         "BLOCKED",
     ] = Field(description="현재 사용자의 엽서 발송 가능 상태")
+    distance_km: int | None = Field(default=None, ge=0, description="양쪽이 공유한 대략적 위치 간 거리")
+
 
 
 class MatchRating(StrEnum):
@@ -520,6 +567,7 @@ class BlockedUserListData(BaseModel):
     """차단 사용자 목록 조회 결과."""
 
     items: list[BlockedUser] = Field(description="현재 페이지의 차단 사용자 목록")
+    total_count: int = Field(ge=0, description="전체 차단 사용자 수")
     next_cursor: str | None = Field(description="다음 페이지 조회용 커서. 없으면 null")
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
@@ -590,6 +638,7 @@ class PostcardListData(BaseModel):
     """엽서 보관함 목록 조회 결과."""
 
     items: list[PostcardData] = Field(description="현재 페이지의 엽서 목록")
+    total_count: int = Field(ge=0, description="요청한 엽서함과 숨김 조건에 해당하는 전체 엽서 수")
     next_cursor: str | None = Field(description="다음 페이지 조회용 커서. 없으면 null")
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
@@ -609,6 +658,16 @@ class NotificationSettingsData(BaseModel):
     postcard_enabled: bool = Field(description="엽서 수신 알림 수신 여부")
     search_expired_enabled: bool = Field(description="매칭 탐색 만료 알림 수신 여부")
     system_enabled: bool = Field(description="서비스 공지 알림 수신 여부")
+    reminder_time: str | None = Field(
+        default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", description="한국 시간 기준 기록 알림 시각. null이면 끔"
+    )
+    quiet_start: str | None = Field(
+        default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", description="한국 시간 기준 방해 금지 시작 시각"
+    )
+    quiet_end: str | None = Field(
+        default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", description="한국 시간 기준 방해 금지 종료 시각"
+    )
+
 
 
 class UpdateNotificationSettingsRequest(BaseModel):
@@ -624,6 +683,16 @@ class UpdateNotificationSettingsRequest(BaseModel):
         description="매칭 탐색 만료 알림 수신 여부",
     )
     system_enabled: bool | None = Field(default=None, description="서비스 공지 알림 수신 여부")
+    reminder_time: str | None = Field(
+        default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", description="한국 시간 기준 기록 알림 시각. null이면 끔"
+    )
+    quiet_start: str | None = Field(
+        default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", description="한국 시간 기준 방해 금지 시작 시각"
+    )
+    quiet_end: str | None = Field(
+        default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", description="한국 시간 기준 방해 금지 종료 시각"
+    )
+
 
 
 class PhotoEmbeddingResultRequest(BaseModel):

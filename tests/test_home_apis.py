@@ -97,6 +97,10 @@ class FakeHomeRepository:
             for item in self.searching_photos
         ]
 
+    async def count_moment_list(self, user_id, **kwargs):
+        assert user_id == USER_ID
+        return 5
+
     async def count_moments(self, user_id, **kwargs):
         assert user_id == USER_ID
         self.count_args = kwargs
@@ -272,6 +276,7 @@ def test_searching_moments_exclude_today_and_paginate() -> None:
     assert data["next_cursor"] is not None
     assert data["searching_count"] == 3
     assert data["matched_count"] == 2
+    assert data["total_count"] == 5
     assert data["hidden_count"] == 1
     assert data["expired_count"] == 3
     assert repository.list_args["exclude_today"] is True

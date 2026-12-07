@@ -16,6 +16,7 @@ from app.models import (
     DeviceToken,
     Match,
     MatchParticipant,
+    ModerationAuditEvent,
     Notification,
     NotificationSetting,
     Photo,
@@ -45,6 +46,29 @@ def approximate_distance_km(
         cos(first_lat) * cos(second_lat) * sin(longitude_delta / 2) ** 2
     )
     return round(12742 * asin(sqrt(min(1.0, haversine))) / 10) * 10
+
+
+def _postcard_between(first_id, second_id):
+    return or_(
+        and_(Postcard.sender_id == first_id, Postcard.receiver_id == second_id),
+        and_(Postcard.sender_id == second_id, Postcard.receiver_id == first_id),
+    )
+
+
+def _postcard_blocked():
+    return exists().where(or_(
+        and_(Block.blocker_id == Postcard.sender_id, Block.blocked_id == Postcard.receiver_id),
+        and_(Block.blocker_id == Postcard.receiver_id, Block.blocked_id == Postcard.sender_id),
+    ))
+
+
+async def _hide_postcards_between(session: AsyncSession, first_id: UUID, second_id: UUID) -> None:
+    await session.execute(
+        update(Postcard).where(_postcard_between(first_id, second_id)).values(
+            sender_hidden_at=func.coalesce(Postcard.sender_hidden_at, func.now()),
+            receiver_hidden_at=func.coalesce(Postcard.receiver_hidden_at, func.now()),
+        )
+    )
 
 
 class UserRepository:
@@ -140,18 +164,39 @@ class UserRepository:
         return user
 
     async def withdraw(self, user_id: UUID) -> None:
-        user = await self.get_by_id(user_id)
-        if user is None or user.status == "WITHDRAWN":
+        user = await self._session.get(User, user_id, with_for_update=True)
+        if user is None:
             raise ApiError(404, "USER_NOT_FOUND", "사용자를 찾을 수 없습니다.")
+        if user.status == "WITHDRAWN":
+            return
+        now = datetime.now(UTC)
         user.status = "WITHDRAWN"
         user.nickname = None
         user.bio = None
         user.profile_image_key = None
-        user.withdrawn_at = datetime.now(UTC)
+        user.marketing_agreed = False
+        user.withdrawn_at = now
         await self._session.execute(
-            update(Photo).where(Photo.user_id == user_id)
-            .values(latitude_cell=None, longitude_cell=None)
+            update(Photo).where(Photo.user_id == user_id, Photo.status != "DELETED")
+            .values(
+                status="DELETED", deleted_at=now, purge_available_at=now,
+                latitude_cell=None, longitude_cell=None, ai_title=None, checksum=None,
+                search_candidate_count=None, rejection_code=None, rejection_message=None,
+            )
         )
+        await self._session.execute(
+            update(Postcard).where(Postcard.sender_id == user_id)
+            .values(content="삭제된 엽서", sender_deleted_at=now, receiver_deleted_at=now)
+        )
+        await self._session.execute(
+            update(Postcard).where(Postcard.receiver_id == user_id)
+            .values(receiver_deleted_at=now)
+        )
+        await self._session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
+        await self._session.execute(
+            delete(NotificationSetting).where(NotificationSetting.user_id == user_id)
+        )
+        await self._session.execute(delete(Notification).where(Notification.user_id == user_id))
         await self._session.commit()
 
     async def get_stats(self, user_id: UUID) -> tuple[int, int, int]:
@@ -339,6 +384,8 @@ class ReportRepository:
                 participant.hidden_at = datetime.now(UTC)
 
         try:
+            if target_type == "USER":
+                await _hide_postcards_between(self._session, reporter_id, target_id)
             await self._session.commit()
         except IntegrityError as exc:
             await self._session.rollback()
@@ -348,14 +395,18 @@ class ReportRepository:
 
 
     async def list(
-        self, reporter_id: UUID, *, size: int, cursor: tuple[datetime, UUID] | None
+        self, reporter_id: UUID | None, *, size: int,
+        cursor: tuple[datetime, UUID] | None, status: str | None = None,
     ) -> list[Report]:
         query = (
             select(Report)
-            .where(Report.reporter_id == reporter_id)
             .order_by(Report.created_at.desc(), Report.id.desc())
             .limit(size + 1)
         )
+        if reporter_id is not None:
+            query = query.where(Report.reporter_id == reporter_id)
+        if status is not None:
+            query = query.where(Report.status == status)
         if cursor:
             created_at, report_id = cursor
             query = query.where(
@@ -369,7 +420,51 @@ class ReportRepository:
             select(Report).where(Report.id == report_id, Report.reporter_id == reporter_id)
         )
 
-    async def update_status(self, report_id: UUID, status: str) -> None:
+    async def audit(self, operator_id: str, action: str, report_id: UUID | None = None) -> None:
+        self._session.add(ModerationAuditEvent(
+            operator_id=operator_id, action=action, report_id=report_id,
+        ))
+        await self._session.commit()
+
+    async def moderation_target(self, report_id: UUID, *, lock: bool = False):
+        report = await self._session.get(Report, report_id, with_for_update=lock)
+        if report is None:
+            raise ApiError(404, "REPORT_NOT_FOUND", "신고를 찾을 수 없습니다.")
+        target_type = {"PHOTO": Photo, "POSTCARD": Postcard, "USER": User}[report.target_type]
+        target = await self._session.get(target_type, report.target_id, with_for_update=lock)
+        return report, target
+
+    async def enforce(self, report_id: UUID, operator_id: str, action: str) -> UUID | None:
+        report, target = await self.moderation_target(report_id, lock=True)
+        if target is None:
+            raise ApiError(404, "REPORT_TARGET_NOT_FOUND", "신고 대상을 찾을 수 없습니다.")
+        if report.status not in {"REVIEWING", "RESOLVED"}:
+            raise ApiError(409, "REPORT_NOT_IN_REVIEW", "검토 중이거나 조치 완료한 신고에서만 제재할 수 있습니다.")
+        now = datetime.now(UTC)
+        restricted_user_id = None
+        if action == "RESTRICT_USER":
+            if isinstance(target, User):
+                user = target
+            else:
+                owner_id = target.user_id if isinstance(target, Photo) else target.sender_id
+                user = await self._session.get(User, owner_id, with_for_update=True)
+            if user is None or user.status == "WITHDRAWN":
+                raise ApiError(409, "ACCOUNT_WITHDRAWN", "탈퇴한 계정에는 제재를 적용할 수 없습니다.")
+            user.status = "RESTRICTED"
+            restricted_user_id = user.id
+        elif isinstance(target, Photo):
+            target.status = "DELETED"
+            target.deleted_at = target.deleted_at or now
+            target.latitude_cell = target.longitude_cell = None
+        elif isinstance(target, Postcard):
+            target.sender_deleted_at = target.sender_deleted_at or now
+            target.receiver_deleted_at = target.receiver_deleted_at or now
+        else:
+            raise ApiError(422, "CONTENT_REQUIRED", "사진 또는 엽서 신고에만 콘텐츠를 제한할 수 있습니다.")
+        await self.audit(operator_id, action, report_id)
+        return restricted_user_id
+
+    async def update_status(self, report_id: UUID, status: str, operator_id: str) -> None:
         report = await self._session.get(Report, report_id, with_for_update=True)
         if report is None:
             raise ApiError(404, "REPORT_NOT_FOUND", "신고를 찾을 수 없습니다.")
@@ -391,7 +486,7 @@ class ReportRepository:
         else:
             raise ApiError(409, "INVALID_REPORT_TRANSITION", "신고를 현재 상태에서 변경할 수 없습니다.")
         report.status = status
-        await self._session.commit()
+        await self.audit(operator_id, f"STATUS_{status}", report.id)
 
     async def count(self, reporter_id: UUID) -> int:
         return (await self._session.execute(
@@ -453,15 +548,19 @@ class SafetyRepository:
             raise ApiError(404, "USER_NOT_FOUND", "사용자를 찾을 수 없습니다.")
         self._session.add(Block(blocker_id=blocker_id, blocked_id=blocked_id))
         try:
+            await _hide_postcards_between(self._session, blocker_id, blocked_id)
             await self._session.commit()
         except IntegrityError as exc:
             await self._session.rollback()
             raise ApiError(409, "USER_ALREADY_BLOCKED", "이미 차단한 사용자입니다.") from exc
 
     async def unblock(self, blocker_id: UUID, blocked_id: UUID) -> None:
-        await self._session.execute(
+        removed = await self._session.execute(
             delete(Block).where(Block.blocker_id == blocker_id, Block.blocked_id == blocked_id)
+            .returning(Block.blocker_id)
         )
+        if removed.scalar_one_or_none() is not None:
+            await _hide_postcards_between(self._session, blocker_id, blocked_id)
         await self._session.commit()
 
 
@@ -637,7 +736,12 @@ class PostcardRepository:
                 await self._session.execute(
                     select(MatchParticipant, Photo)
                     .join(Photo, Photo.id == MatchParticipant.photo_id)
-                    .where(MatchParticipant.match_id == match_id)
+                    .join(User, User.id == MatchParticipant.user_id)
+                    .where(
+                        MatchParticipant.match_id == match_id,
+                        User.status == "ACTIVE",
+                        Photo.deleted_at.is_(None),
+                    )
                     .order_by(Photo.registered_at.asc(), Photo.id.asc())
                     .with_for_update()
                 )
@@ -710,7 +814,7 @@ class PostcardRepository:
                 Postcard.sender_id, Postcard.sender_deleted_at, Postcard.sender_hidden_at
             )
         visibility = hidden_at.is_not(None) if hidden else hidden_at.is_(None)
-        return owner == user_id, deleted.is_(None), visibility
+        return owner == user_id, deleted.is_(None), visibility, ~_postcard_blocked()
 
     async def count(
         self, user_id: UUID, *, mailbox: str, hidden: bool = False, month: date | None = None
@@ -753,6 +857,7 @@ class PostcardRepository:
             await self._session.execute(
                 self._row_query(user_id).where(
                     Postcard.id == postcard_id,
+                    ~_postcard_blocked(),
                     or_(
                         and_(Postcard.sender_id == user_id, Postcard.sender_deleted_at.is_(None)),
                         and_(
@@ -767,7 +872,10 @@ class PostcardRepository:
         return PostcardRow(*row)
 
     async def set_visibility(self, user_id: UUID, postcard_id: UUID, *, hidden: bool) -> None:
-        postcard = await self._session.get(Postcard, postcard_id, with_for_update=True)
+        postcard = await self._session.scalar(
+            select(Postcard).where(Postcard.id == postcard_id, ~_postcard_blocked())
+            .with_for_update()
+        )
         if postcard is None:
             raise ApiError(404, "POSTCARD_NOT_FOUND", "엽서를 찾을 수 없습니다.")
         hidden_at = datetime.now(UTC) if hidden else None
@@ -780,7 +888,10 @@ class PostcardRepository:
         await self._session.commit()
 
     async def mark_read(self, user_id: UUID, postcard_id: UUID) -> PostcardRow:
-        postcard = await self._session.get(Postcard, postcard_id)
+        postcard = await self._session.scalar(
+            select(Postcard).where(Postcard.id == postcard_id, ~_postcard_blocked())
+            .with_for_update()
+        )
         if postcard is None or postcard.receiver_id != user_id or postcard.receiver_deleted_at:
             raise ApiError(404, "POSTCARD_NOT_FOUND", "엽서를 찾을 수 없습니다.")
         if postcard.read_at is None:
@@ -898,15 +1009,14 @@ class HomeRepository:
         latitude_cell: int | None = None,
         longitude_cell: int | None = None,
     ) -> Photo:
-        user = await self._session.get(User, user_id)
+        await self.expire_stale_validations(user_id)
+        user = await self._session.get(User, user_id, with_for_update=True)
         if user is None or user.status != "ACTIVE":
             raise ApiError(
                 403, "ACCOUNT_NOT_ACTIVE", "활성 상태의 사용자만 사진을 등록할 수 있습니다."
             )
         if user.onboarding_required:
             raise ApiError(409, "ONBOARDING_REQUIRED", "온보딩을 먼저 완료해주세요.")
-
-        await self.expire_stale_validations(user_id)
 
         active_photo = (
             await self._session.execute(
@@ -1029,6 +1139,12 @@ class HomeRepository:
         photo.status = "DELETED"
         photo.latitude_cell = photo.longitude_cell = None
         photo.deleted_at = datetime.now(UTC)
+        photo.purge_available_at = photo.deleted_at
+        photo.ai_title = None
+        photo.checksum = None
+        photo.search_candidate_count = None
+        photo.rejection_code = None
+        photo.rejection_message = None
         await self._session.commit()
 
     async def get_match_card_for_photo(self, user_id: UUID, photo_id: UUID) -> MatchCardRow | None:
@@ -1178,15 +1294,9 @@ class HomeRepository:
             .order_by(Photo.registered_at.desc(), Photo.id.desc())
             .limit(size + 1)
         )
-        if status == "HIDDEN":
-            query = query.where(participant.hidden_at.is_not(None))
-        elif status != "ALL":
-            query = query.where(Photo.status == status, participant.hidden_at.is_(None))
-        else:
-            query = query.where(participant.hidden_at.is_(None))
-        query = self._filter_moment_month(query, month)
-        if exclude_today:
-            query = query.where(Photo.registered_date != today)
+        query = self._filter_moment_list(
+            query, participant, status=status, today=today, exclude_today=exclude_today, month=month,
+        )
         if cursor:
             registered_at, photo_id = cursor
             query = query.where(
@@ -1219,6 +1329,34 @@ class HomeRepository:
             )
             for row in rows
         ]
+
+    def _filter_moment_list(self, query, participant, *, status, today, exclude_today, month):
+        if status == "HIDDEN":
+            query = query.where(participant.hidden_at.is_not(None))
+        elif status != "ALL":
+            query = query.where(Photo.status == status, participant.hidden_at.is_(None))
+        else:
+            query = query.where(participant.hidden_at.is_(None))
+        query = self._filter_moment_month(query, month)
+        if exclude_today:
+            query = query.where(Photo.registered_date != today)
+        return query
+
+    async def count_moment_list(
+        self, user_id: UUID, *, status: str, today: date, exclude_today: bool, month: date | None,
+    ) -> int:
+        participant = aliased(MatchParticipant)
+        query = (
+            select(func.count()).select_from(Photo)
+            .outerjoin(
+                participant,
+                and_(participant.photo_id == Photo.id, participant.user_id == user_id),
+            )
+            .where(Photo.user_id == user_id, Photo.deleted_at.is_(None))
+        )
+        return (await self._session.execute(self._filter_moment_list(
+            query, participant, status=status, today=today, exclude_today=exclude_today, month=month,
+        ))).scalar_one()
 
     async def count_moments(
         self,

@@ -13,7 +13,7 @@ docker compose build api
 docker compose up -d --wait redis
 # Never start the new API if migrations fail.
 docker compose run --rm --no-deps migrate
-docker compose up -d --no-build --wait --wait-timeout 180 api
+docker compose up -d --no-build --wait --wait-timeout 180 api photo-maintenance
 # Persist the exact release for compose commands after this shell exits/reboot.
 python3 - "$DALM_IMAGE_TAG" <<'PYTAG'
 import os

@@ -353,6 +353,7 @@ class MomentListData(BaseModel):
     """상태별 순간 목록 조회 결과."""
 
     items: list[MomentPhoto] = Field(description="현재 페이지의 순간 목록")
+    total_count: int = Field(ge=0, description="현재 목록 필터에 해당하는 전체 순간 수")
     searching_count: int = Field(ge=0, description="전체 탐색 중 순간 수")
     matched_count: int = Field(ge=0, description="전체 발견(매칭 완료) 순간 수")
     expired_count: int = Field(ge=0, description="전체 지나간(탐색 만료) 순간 수")
@@ -471,6 +472,10 @@ class ReportTimelineEvent(BaseModel):
 
 class UpdateReportStatusRequest(BaseModel):
     status: Literal["REVIEWING", "RESOLVED", "REJECTED"] = Field(description="변경할 신고 상태")
+
+
+class ModerationActionRequest(BaseModel):
+    action: Literal["RESTRICT_CONTENT", "RESTRICT_USER"] = Field(description="신고 대상 제재 유형")
 
 
 class PhotoAnalysisProgress(BaseModel):

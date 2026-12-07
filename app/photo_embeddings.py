@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
-from app.models import Block, Photo, PhotoEmbedding
+from app.models import Block, Photo, PhotoEmbedding, User
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +187,9 @@ def build_candidate_query(
     return (
         select(Photo, PhotoEmbedding)
         .join(PhotoEmbedding, PhotoEmbedding.photo_id == Photo.id)
+        .join(User, User.id == Photo.user_id)
         .where(
+            User.status == "ACTIVE",
             Photo.id != source_photo_id,
             Photo.user_id != source_user_id,
             Photo.status == "SEARCHING",

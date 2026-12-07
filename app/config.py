@@ -1,3 +1,4 @@
+import json
 import os
 from dataclasses import dataclass
 
@@ -26,6 +27,7 @@ class Settings:
     photo_signed_url_ttl_seconds: int = 900
     internal_api_key: str | None = None
     moderation_api_key: str | None = None
+    moderation_operator_keys: tuple[tuple[str, str], ...] = ()
     mock_validation_on_upload: bool = False
     validation_max_attempts: int = 3
     validation_retry_base_seconds: int = 30
@@ -36,6 +38,12 @@ class Settings:
         secret = os.getenv("DALM_JWT_SECRET", "")
         if len(secret) < 32:
             raise RuntimeError("DALM_JWT_SECRET must contain at least 32 characters")
+        operator_keys = json.loads(os.getenv("DALM_MODERATION_OPERATOR_KEYS_JSON", "") or "{}")
+        if not isinstance(operator_keys, dict) or any(
+            not name or len(name) > 100 or not isinstance(key, str) or not key
+            for name, key in operator_keys.items()
+        ) or len(set(operator_keys.values())) != len(operator_keys):
+            raise RuntimeError("DALM_MODERATION_OPERATOR_KEYS_JSON must map operator IDs to distinct keys")
         return cls(
             jwt_secret=secret,
             database_url=os.getenv(
@@ -66,6 +74,7 @@ class Settings:
             photo_signed_url_ttl_seconds=int(os.getenv("DALM_PHOTO_SIGNED_URL_TTL_SECONDS", "900")),
             internal_api_key=os.getenv("DALM_INTERNAL_API_KEY", "").strip() or None,
             moderation_api_key=os.getenv("DALM_MODERATION_API_KEY", "").strip() or None,
+            moderation_operator_keys=tuple(operator_keys.items()),
             mock_validation_on_upload=os.getenv("DALM_MOCK_VALIDATION_ON_UPLOAD", "false").lower() == "true",
             validation_max_attempts=int(os.getenv("DALM_VALIDATION_MAX_ATTEMPTS", "3")),
             validation_retry_base_seconds=int(

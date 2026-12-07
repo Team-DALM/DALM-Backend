@@ -68,6 +68,9 @@ class PhotoEmbeddingJobRepository:
         job = await self._locked_job(job_id, worker_id, completed_ok=True)
         if job.status == "COMPLETED":
             return job
+        photo = await self._session.get(Photo, job.photo_id, with_for_update=True)
+        if photo is None or photo.status != "SEARCHING":
+            raise ApiError(409, "PHOTO_NOT_SEARCHING", "매칭 탐색 중인 사진이 아닙니다.")
         values = {
             "photo_id": job.photo_id,
             "scene_vector": list(embedding.scene),
@@ -84,7 +87,6 @@ class PhotoEmbeddingJobRepository:
         )
         await self._session.execute(statement)
         if embedding.ai_title is not None:
-            photo = await self._session.get(Photo, job.photo_id)
             photo.ai_title = embedding.ai_title
         job.status = "COMPLETED"
         job.worker_id = None

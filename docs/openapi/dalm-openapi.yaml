@@ -1355,7 +1355,7 @@ components:
 
     MomentListData:
       type: object
-      required: [items, searching_count, matched_count, expired_count, has_next]
+      required: [items, searching_count, matched_count, expired_count, hidden_count, has_next]
       properties:
         items:
           type: array
@@ -1373,6 +1373,10 @@ components:
           type: integer
           minimum: 0
           description: 전체 지나간(탐색 만료) 순간 수. 페이지네이션과 무관하며 exclude_today 조건은 적용됩니다.
+        hidden_count:
+          type: integer
+          minimum: 0
+          description: 전체 숨긴 순간 수. 페이지네이션과 무관하며 month와 exclude_today 조건은 적용됩니다.
         next_cursor:
           oneOf:
             - type: string
@@ -1471,7 +1475,7 @@ components:
             - type: 'null'
         similarity_scores:
           type: [object, 'null']
-          description: 매칭 당시 장면·구도·색감·분위기 유사도 (0~1)
+          description: 매칭 당시 특징별 유사도와 저장된 종합 점수(overall) (0~1)
           additionalProperties:
             type: number
             minimum: 0
@@ -1628,12 +1632,16 @@ components:
 
     PostcardListData:
       type: object
-      required: [items, has_next]
+      required: [items, total_count, has_next]
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/Postcard'
+        total_count:
+          type: integer
+          minimum: 0
+          description: 요청한 엽서함과 숨김 조건에 해당하는 전체 엽서 수
         next_cursor:
           oneOf:
             - type: string
@@ -1767,12 +1775,16 @@ components:
 
     BlockedUserListData:
       type: object
-      required: [items, has_next]
+      required: [items, total_count, has_next]
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/BlockedUser'
+        total_count:
+          type: integer
+          minimum: 0
+          description: 전체 차단 사용자 수
         next_cursor:
           oneOf:
             - type: string
@@ -1851,12 +1863,29 @@ components:
           properties:
             data:
               type: object
-              required: [month, photo_count, analyzed_photo_count, registration_hours, peak_registration_time_range, feature_counts]
+              required:
+                - month
+                - photo_count
+                - matched_count
+                - received_postcard_count
+                - analyzed_photo_count
+                - registration_hours
+                - peak_registration_time_range
+                - feature_counts
+                - feature_percentages
               properties:
                 month:
                   type: string
                 photo_count:
                   type: integer
+                matched_count:
+                  type: integer
+                  minimum: 0
+                  description: 해당 월에 등록한 사진 중 숨기지 않은 발견 순간 수
+                received_postcard_count:
+                  type: integer
+                  minimum: 0
+                  description: 해당 월에 받은 엽서함에 도착한 엽서 수
                 analyzed_photo_count:
                   type: integer
                 registration_hours:
@@ -1880,6 +1909,15 @@ components:
                     type: object
                     additionalProperties:
                       type: integer
+                feature_percentages:
+                  type: object
+                  description: 이미지 특징별 태그가 등장한 사진의 비율 (같은 특징에 태그가 있는 사진 기준)
+                  additionalProperties:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                      minimum: 0
+                      maximum: 100
 
     PostcardVisibilityResponse:
       allOf:
@@ -1917,12 +1955,16 @@ components:
           properties:
             data:
               type: object
-              required: [items, next_cursor, has_next]
+              required: [items, total_count, next_cursor, has_next]
               properties:
                 items:
                   type: array
                   items:
                     $ref: '#/components/schemas/Report'
+                total_count:
+                  type: integer
+                  minimum: 0
+                  description: 내가 접수한 전체 신고 수
                 next_cursor:
                   type: [string, 'null']
                 has_next:

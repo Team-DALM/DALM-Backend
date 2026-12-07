@@ -1037,6 +1037,7 @@ def create_app(
                 searching_count=counts.searching,
                 matched_count=counts.matched,
                 expired_count=counts.expired,
+                hidden_count=counts.hidden,
                 next_cursor=next_cursor,
                 has_next=has_next,
             )
@@ -1069,11 +1070,15 @@ def create_app(
         except ValueError as exc:
             raise ApiError(422, "INVALID_MONTH", "유효한 조회 월을 입력해주세요.") from exc
 
-        photos = await repository.list_monthly_photo_features(
-            authenticated_user_id(claims), start
+        user_id = authenticated_user_id(claims)
+        photos = await repository.list_monthly_photo_features(user_id, start)
+        counts = await repository.count_moments(
+            user_id, today=datetime.now(timezone).date(), exclude_today=False, month=start
         )
+        received_postcard_count = await repository.count_monthly_received_postcards(user_id, start)
         hours: Counter[int] = Counter()
         features: defaultdict[str, Counter[str]] = defaultdict(Counter)
+        photos_by_feature: Counter[str] = Counter()
         analyzed = 0
         for registered_at, labels in photos:
             hours[registered_at.astimezone(timezone).hour] += 1
@@ -1084,6 +1089,7 @@ def create_app(
             analyzed += bool(photo_features)
             for feature, tags in photo_features.items():
                 features[feature].update(set(tags))
+                photos_by_feature[feature] += 1
         peak_time_range = None
         if hours:
             start_hour = max(
@@ -1097,10 +1103,19 @@ def create_app(
         return ApiResponse(data=MonthlyMomentSummaryData(
             month=start.isoformat()[:7],
             photo_count=len(photos),
+            matched_count=counts.matched,
+            received_postcard_count=received_postcard_count,
             analyzed_photo_count=analyzed,
             registration_hours=dict(hours),
             peak_registration_time_range=peak_time_range,
             feature_counts=dict(features),
+            feature_percentages={
+                feature: {
+                    tag: round(count * 100 / photos_by_feature[feature])
+                    for tag, count in tags.items()
+                }
+                for feature, tags in features.items()
+            },
         ))
 
     @app.get(
@@ -1265,14 +1280,16 @@ def create_app(
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
     ) -> ApiResponse[ReportListData]:
-        rows = await repository.list(
-            authenticated_user_id(claims), size=size, cursor=decode_cursor(cursor)
-        )
+        user_id = authenticated_user_id(claims)
+        rows = await repository.list(user_id, size=size, cursor=decode_cursor(cursor))
         has_next = len(rows) > size
         page = rows[:size]
         next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_next else None
         return ApiResponse(data=ReportListData(
-            items=[report_data(row) for row in page], next_cursor=next_cursor, has_next=has_next
+            items=[report_data(row) for row in page],
+            total_count=await repository.count(user_id),
+            next_cursor=next_cursor,
+            has_next=has_next,
         ))
 
     @app.get(
@@ -1307,9 +1324,8 @@ def create_app(
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
     ) -> ApiResponse[BlockedUserListData]:
-        rows = await repository.list_blocks(
-            authenticated_user_id(claims), size=size, cursor=decode_cursor(cursor)
-        )
+        user_id = authenticated_user_id(claims)
+        rows = await repository.list_blocks(user_id, size=size, cursor=decode_cursor(cursor))
         has_next = len(rows) > size
         page = rows[:size]
         next_cursor = (
@@ -1328,6 +1344,7 @@ def create_app(
                     )
                     for row in page
                 ],
+                total_count=await repository.count_blocks(user_id),
                 next_cursor=next_cursor,
                 has_next=has_next,
             )
@@ -1485,6 +1502,7 @@ def create_app(
         return ApiResponse(
             data=PostcardListData(
                 items=[postcard_data(row) for row in page],
+                total_count=await repository.count(user_id, mailbox=mailbox, hidden=hidden),
                 next_cursor=next_cursor,
                 has_next=has_next,
             )

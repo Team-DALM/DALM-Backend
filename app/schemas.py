@@ -351,6 +351,7 @@ class MomentListData(BaseModel):
     searching_count: int = Field(ge=0, description="전체 탐색 중 순간 수")
     matched_count: int = Field(ge=0, description="전체 발견(매칭 완료) 순간 수")
     expired_count: int = Field(ge=0, description="전체 지나간(탐색 만료) 순간 수")
+    hidden_count: int = Field(ge=0, description="전체 숨긴 순간 수")
     next_cursor: str | None = Field(description="다음 페이지 조회용 커서. 없으면 null")
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
@@ -363,12 +364,17 @@ class PeakRegistrationTimeRange(BaseModel):
 class MonthlyMomentSummaryData(BaseModel):
     month: str = Field(description="조회 월 (YYYY-MM)")
     photo_count: int = Field(ge=0, description="해당 월에 등록하고 검증을 통과한 사진 수")
+    matched_count: int = Field(ge=0, description="해당 월에 등록한 사진 중 숨기지 않은 발견 순간 수")
+    received_postcard_count: int = Field(ge=0, description="해당 월에 받은 엽서함에 도착한 엽서 수")
     analyzed_photo_count: int = Field(ge=0, description="분류 태그가 있는 사진 수")
     registration_hours: dict[int, int] = Field(description="한국 시간 기준 시간대별 사진 등록 수")
     peak_registration_time_range: PeakRegistrationTimeRange | None = Field(
         description="한국 시간 기준 등록 수가 가장 많은 3시간 구간. 동률이면 가장 이른 구간, 사진이 없으면 null"
     )
     feature_counts: dict[str, dict[str, int]] = Field(description="이미지 특징별 태그 등장 사진 수")
+    feature_percentages: dict[str, dict[str, int]] = Field(
+        description="이미지 특징별 태그가 등장한 사진의 비율 (같은 특징에 태그가 있는 사진 기준, 0~100)"
+    )
 
 
 class UnviewedMatch(BaseModel):
@@ -456,6 +462,7 @@ class ReportDetailData(ReportData):
 
 class ReportListData(BaseModel):
     items: list[ReportData] = Field(description="내가 접수한 신고 목록")
+    total_count: int = Field(ge=0, description="내가 접수한 전체 신고 수")
     next_cursor: str | None = Field(description="다음 페이지 커서")
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
@@ -477,7 +484,7 @@ class MatchDetailData(BaseModel):
     partner: MatchPartner | None = Field(description="매칭 상대 정보. 탈퇴한 경우 null")
     explanation: str = Field(description="두 사진이 매칭된 이유")
     similarity_scores: dict[str, float] | None = Field(
-        default=None, description="매칭 당시 장면·구도·색감·분위기 유사도 (0~1)"
+        default=None, description="매칭 당시 특징별 유사도와 저장된 종합 점수(overall) (0~1)"
     )
     matched_at: datetime = Field(description="매칭 성사 시각")
     hidden: bool = Field(description="내 순간 목록에서 숨김 처리되었는지 여부")
@@ -528,6 +535,7 @@ class BlockedUserListData(BaseModel):
     """차단 사용자 목록 조회 결과."""
 
     items: list[BlockedUser] = Field(description="현재 페이지의 차단 사용자 목록")
+    total_count: int = Field(ge=0, description="전체 차단 사용자 수")
     next_cursor: str | None = Field(description="다음 페이지 조회용 커서. 없으면 null")
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
@@ -598,6 +606,7 @@ class PostcardListData(BaseModel):
     """엽서 보관함 목록 조회 결과."""
 
     items: list[PostcardData] = Field(description="현재 페이지의 엽서 목록")
+    total_count: int = Field(ge=0, description="요청한 엽서함과 숨김 조건에 해당하는 전체 엽서 수")
     next_cursor: str | None = Field(description="다음 페이지 조회용 커서. 없으면 null")
     has_next: bool = Field(description="다음 페이지 존재 여부")
 

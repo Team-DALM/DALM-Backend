@@ -184,6 +184,7 @@ async def orchestrate_match(session: AsyncSession, photo_id: UUID) -> UUID | Non
                     "composition": item.scores.composition,
                     "color": item.scores.color,
                     "mood": item.scores.mood,
+                    "overall": item.final_score,
                 }),
                 photo_id,
                 candidate.photo_id,

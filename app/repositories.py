@@ -1,8 +1,9 @@
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, delete, exists, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -150,15 +151,9 @@ class UserRepository:
                 )
             ).scalar_one()
         )
-        received_postcard_count = (
-            await self._session.execute(
-                select(func.count(Postcard.id)).where(
-                    Postcard.receiver_id == user_id,
-                    Postcard.receiver_deleted_at.is_(None),
-                    Postcard.receiver_hidden_at.is_(None),
-                )
-            )
-        ).scalar_one()
+        received_postcard_count = await PostcardRepository(self._session).count(
+            user_id, mailbox="received"
+        )
         return photo_count, match_count, received_postcard_count
 
     async def _commit_profile_change(self) -> None:
@@ -198,6 +193,7 @@ class MomentCounts:
     searching: int
     matched: int
     expired: int
+    hidden: int
 
 
 @dataclass(frozen=True)
@@ -347,6 +343,11 @@ class ReportRepository:
             select(Report).where(Report.id == report_id, Report.reporter_id == reporter_id)
         )
 
+    async def count(self, reporter_id: UUID) -> int:
+        return (await self._session.execute(
+            select(func.count(Report.id)).where(Report.reporter_id == reporter_id)
+        )).scalar_one()
+
 
 @dataclass(frozen=True)
 class BlockedUserRow:
@@ -382,6 +383,13 @@ class SafetyRepository:
             )
         rows = (await self._session.execute(query)).all()
         return [BlockedUserRow(row[0], row[1] or "알 수 없는 사용자", None, row[2]) for row in rows]
+
+    async def count_blocks(self, blocker_id: UUID) -> int:
+        return (await self._session.execute(
+            select(func.count(Block.blocked_id))
+            .join(User, User.id == Block.blocked_id)
+            .where(Block.blocker_id == blocker_id, User.status != "WITHDRAWN")
+        )).scalar_one()
 
     async def block(self, blocker_id: UUID, blocked_id: UUID) -> None:
         if blocker_id == blocked_id:
@@ -630,15 +638,8 @@ class PostcardRepository:
             raise ApiError(409, "POSTCARD_ALREADY_SENT", "이미 엽서를 보냈습니다.") from exc
         return await self.get(user_id, postcard.id)
 
-    async def list(
-        self,
-        user_id: UUID,
-        *,
-        mailbox: str,
-        size: int,
-        cursor: tuple[datetime, UUID] | None,
-        hidden: bool = False,
-    ) -> list[PostcardRow]:
+    @staticmethod
+    def _mailbox_filters(user_id: UUID, mailbox: str, hidden: bool):
         if mailbox == "received":
             owner, deleted, hidden_at = (
                 Postcard.receiver_id, Postcard.receiver_deleted_at, Postcard.receiver_hidden_at
@@ -648,9 +649,33 @@ class PostcardRepository:
                 Postcard.sender_id, Postcard.sender_deleted_at, Postcard.sender_hidden_at
             )
         visibility = hidden_at.is_not(None) if hidden else hidden_at.is_(None)
+        return owner == user_id, deleted.is_(None), visibility
+
+    async def count(
+        self, user_id: UUID, *, mailbox: str, hidden: bool = False, month: date | None = None
+    ) -> int:
+        query = select(func.count(Postcard.id)).where(*self._mailbox_filters(user_id, mailbox, hidden))
+        if month is not None:
+            seoul = ZoneInfo("Asia/Seoul")
+            next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+            query = query.where(
+                Postcard.sent_at >= datetime.combine(month, time.min, seoul),
+                Postcard.sent_at < datetime.combine(next_month, time.min, seoul),
+            )
+        return (await self._session.execute(query)).scalar_one()
+
+    async def list(
+        self,
+        user_id: UUID,
+        *,
+        mailbox: str,
+        size: int,
+        cursor: tuple[datetime, UUID] | None,
+        hidden: bool = False,
+    ) -> list[PostcardRow]:
         query = (
             self._row_query(user_id)
-            .where(owner == user_id, deleted.is_(None), visibility)
+            .where(*self._mailbox_filters(user_id, mailbox, hidden))
             .order_by(Postcard.sent_at.desc(), Postcard.id.desc())
             .limit(size + 1)
         )
@@ -1008,6 +1033,9 @@ class HomeRepository:
         rows = (await self._session.execute(self._filter_moment_month(query, month))).all()
         return [(registered_at, labels) for registered_at, labels in rows]
 
+    async def count_monthly_received_postcards(self, user_id: UUID, month: date) -> int:
+        return await PostcardRepository(self._session).count(user_id, mailbox="received", month=month)
+
     async def list_moments(
         self,
         user_id: UUID,
@@ -1117,11 +1145,13 @@ class HomeRepository:
         month: date | None = None,
     ) -> MomentCounts:
         participant = aliased(MatchParticipant)
+        visible = participant.hidden_at.is_(None)
         query = (
             select(
-                func.count(case((Photo.status == "SEARCHING", 1))),
-                func.count(case((Photo.status == "MATCHED", 1))),
-                func.count(case((Photo.status == "EXPIRED", 1))),
+                func.count().filter(Photo.status == "SEARCHING", visible),
+                func.count().filter(Photo.status == "MATCHED", visible),
+                func.count().filter(Photo.status == "EXPIRED", visible),
+                func.count().filter(participant.hidden_at.is_not(None)),
             )
             .select_from(Photo)
             .outerjoin(
@@ -1131,14 +1161,13 @@ class HomeRepository:
             .where(
                 Photo.user_id == user_id,
                 Photo.deleted_at.is_(None),
-                participant.hidden_at.is_(None),
             )
         )
         query = self._filter_moment_month(query, month)
         if exclude_today:
             query = query.where(Photo.registered_date != today)
         row = (await self._session.execute(query)).one()
-        return MomentCounts(searching=int(row[0]), matched=int(row[1]), expired=int(row[2]))
+        return MomentCounts(searching=row[0], matched=row[1], expired=row[2], hidden=row[3])
 
     async def get_match_detail(self, user_id: UUID, match_id: UUID) -> MatchDetailRow | None:
         mine = aliased(MatchParticipant)

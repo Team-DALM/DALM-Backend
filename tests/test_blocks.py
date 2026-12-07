@@ -30,6 +30,10 @@ class FakeSafetyRepository:
         assert blocker_id == USER_ID
         return self.rows
 
+    async def count_blocks(self, blocker_id):
+        assert blocker_id == USER_ID
+        return len(self.rows)
+
     async def block(self, blocker_id, blocked_id):
         if blocker_id == blocked_id:
             raise ApiError(409, "CANNOT_BLOCK_SELF", "본인은 차단할 수 없습니다.")
@@ -66,6 +70,7 @@ def test_list_blocks_uses_cursor_pagination():
     assert response.status_code == 200
     data = response.json()["data"]
     assert len(data["items"]) == 2
+    assert data["total_count"] == 3
     assert data["has_next"] is True
     assert data["next_cursor"]
 

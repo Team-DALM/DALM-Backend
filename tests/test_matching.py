@@ -57,20 +57,28 @@ def test_sql_match_finalization_creates_notification_for_both_users():
         for _ in range(2)
     ]
 
+    class ScalarRows(list):
+        def all(self):
+            return self
+
     class Result:
         def __init__(self, values=None, first=None):
             self.values = values or []
             self._first = first
 
         def scalars(self):
-            return self.values
+            return ScalarRows(self.values)
 
         def first(self):
             return self._first
 
     class Session:
         def __init__(self):
-            self.results = [Result(photos), Result(first=None)]
+            self.results = [
+                Result(photos),
+                Result([photo.user_id for photo in photos]),
+                Result(first=None),
+            ]
             self.added = []
 
         async def execute(self, statement):

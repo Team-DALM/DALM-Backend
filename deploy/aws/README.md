@@ -191,9 +191,26 @@ APNs 인증 설정도 필요합니다. 기존 배포 절차가 DB 마이그레�
 당일 기록이 없고 기기 토큰이 등록된 경우 하루 한 번 예약합니다. 방해 금지 중 도착한 푸시는
 종료 시각부터 발송합니다. 기록 알림을 보낼 때는 당일 등록 여부를 다시 확인합니다.
 
-신고 처리 상태는 사설 API 포트의
-`PATCH /internal/v1/reports/{report_id}/status`로 반영합니다. 운영 환경에
-`DALM_MODERATION_API_KEY`를 별도로 설정하고 요청 헤더 `X-DALM-Moderation-Key`에 전달합니다.
-요청 본문은 `{"status":"REVIEWING"}`, `{"status":"RESOLVED"}` 또는
-`{"status":"REJECTED"}`입니다. 접수된 신고는 검토 중 상태를 거쳐 종료합니다.
-운영자가 실제로 수행한 조치를 기록하는 API이며, 콘텐츠 제재 또는 사용자 제재는 운영자가 별도로 수행합니다.
+## 신고 운영 API
+
+EC2의 사설 API 포트에서 아래 경로를 사용합니다. 공개 Nginx는 `/internal/` 접근을
+차단합니다. 각 요청에 `X-DALM-Moderation-Key` 헤더를 전달합니다.
+`DALM_MODERATION_OPERATOR_KEYS_JSON`에 운영자 ID별 고유 키를 JSON으로 설정하면 감사
+기록에 운영자 ID가 남습니다. 기존 `DALM_MODERATION_API_KEY`로 호출한 작업은
+`shared-key`로 기록됩니다. 키는 운영 환경 파일에 저장합니다.
+
+| 요청 | 동작 |
+| --- | --- |
+| `GET /internal/v1/reports` | 신고 목록 조회. `status`, `size`, `cursor` 지원 |
+| `GET /internal/v1/reports/{report_id}` | 신고 사유와 대상 사진·엽서·사용자 정보 조회 |
+| `GET /internal/v1/reports/{report_id}/image` | 대상 사진의 60초 유효 접근 URL로 이동 |
+| `PATCH /internal/v1/reports/{report_id}/status` | 본문의 `status`를 `REVIEWING`, `RESOLVED`, `REJECTED` 중 하나로 변경 |
+| `POST /internal/v1/reports/{report_id}/actions` | 검토 중 또는 조치 완료한 신고에 대해 본문 `action`으로 `RESTRICT_CONTENT` 또는 `RESTRICT_USER` 적용 |
+
+접수된 신고는 검토 중 상태를 거쳐 종료합니다. 제재를 적용한 뒤 상태를 종료하면
+신고자에게 결과 알림이 생성됩니다. 콘텐츠 제한은 앱에서 사진이나 엽서의 노출을
+차단하고 운영 검토용 증거를 보존합니다. 사용자 제재는 계정을 `RESTRICTED`로
+변경하고 기존 세션의 앱 API 접근 및 갱신을 차단합니다.
+
+목록·상세·사진 조회 승인 및 상태 변경·제재는 PostgreSQL의
+`moderation_audit_events`에 기록됩니다. 감사 로그에는 키나 콘텐츠 본문을 저장하지 않습니다.

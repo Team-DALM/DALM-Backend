@@ -106,8 +106,19 @@ class TokenService:
         )
         return pair
 
+    async def require_unrestricted(self, subject: str) -> None:
+        if await self._store.is_subject_blocked(subject):
+            raise ApiError(403, "ACCOUNT_RESTRICTED", "이용이 제한된 계정입니다.")
+
+    async def restrict(self, subject: str) -> None:
+        await self._store.block_subject(
+            subject, max(self._settings.access_token_ttl_seconds, self._settings.refresh_token_ttl_seconds)
+        )
+        await self._store.revoke_all(subject)
+
     async def rotate(self, refresh_token: str) -> TokenPair:
         claims = self.decode(refresh_token, "refresh")
+        await self.require_unrestricted(claims.subject)
         pair, new_refresh_id = self._new_pair(claims.subject)
         rotated = await self._store.rotate(
             claims.token_id,

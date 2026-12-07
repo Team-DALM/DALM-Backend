@@ -47,7 +47,7 @@ from app.errors import (
     request_validation_error_handler,
 )
 from app.kakao import KakaoClient
-from app.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation, Report
+from app.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation, Postcard, Report
 from app.photo_embeddings import PhotoEmbeddingData
 from app.photo_storage import (
     PhotoStorage,
@@ -90,6 +90,7 @@ from app.schemas import (
     MatchRatingRequest,
     MatchVisibilityData,
     MatchVisibilityRequest,
+    ModerationActionRequest,
     MomentListData,
     MomentPhoto,
     MonthlyMomentSummaryData,
@@ -1068,6 +1069,9 @@ def create_app(
             exclude_today=exclude_today,
             month=month_start,
         )
+        total_count = await repository.count_moment_list(
+            user_id, status=photo_status, today=today, exclude_today=exclude_today, month=month_start,
+        )
         has_next = len(photos) > size
         page = photos[:size]
         next_cursor = (
@@ -1096,6 +1100,7 @@ def create_app(
                     )
                     for photo in page
                 ],
+                total_count=total_count,
                 searching_count=counts.searching,
                 matched_count=counts.matched,
                 expired_count=counts.expired,
@@ -1390,6 +1395,83 @@ def create_app(
             **report_data(report).model_dump(), detail=report.detail, timeline=timeline,
         ))
 
+    def moderation_operator(
+        moderation_key: Annotated[str | None, Header(alias="X-DALM-Moderation-Key")] = None,
+    ) -> str:
+        operators = resolved_settings.moderation_operator_keys
+        shared_key = resolved_settings.moderation_api_key
+        if not operators and not shared_key:
+            raise ApiError(503, "MODERATION_NOT_CONFIGURED", "신고 처리 인증이 설정되지 않았습니다.")
+        if moderation_key:
+            supplied = moderation_key.encode()
+            for operator_id, key in operators:
+                if hmac.compare_digest(supplied, key.encode()):
+                    return operator_id
+            if shared_key and hmac.compare_digest(supplied, shared_key.encode()):
+                return "shared-key"
+        raise ApiError(401, "INVALID_MODERATION_KEY", "신고 처리 인증에 실패했습니다.")
+
+    @app.get("/internal/v1/reports", include_in_schema=False)
+    async def moderation_reports(
+        operator: Annotated[str, Depends(moderation_operator)],
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+        size: Annotated[int, Query(ge=1, le=50)] = 20,
+        cursor: str | None = None,
+        report_status: Annotated[
+            Literal["PENDING", "REVIEWING", "RESOLVED", "REJECTED"] | None,
+            Query(alias="status"),
+        ] = None,
+    ):
+        rows = await repository.list(None, size=size, cursor=decode_cursor(cursor), status=report_status)
+        page = rows[:size]
+        has_next = len(rows) > size
+        await repository.audit(operator, "LIST_REPORTS")
+        return ApiResponse(data={
+            "items": [report_data(row) for row in page],
+            "has_next": has_next,
+            "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if has_next else None,
+        })
+
+    @app.get("/internal/v1/reports/{report_id}", include_in_schema=False)
+    async def moderation_report(
+        report_id: UUID,
+        operator: Annotated[str, Depends(moderation_operator)],
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+    ):
+        report, target = await repository.moderation_target(report_id)
+        target_data = None
+        if isinstance(target, Photo):
+            target_data = {
+                "owner_id": target.user_id,
+                "status": target.status,
+                "has_image": bool(target.storage_key and target.purge_available_at is None),
+            }
+        elif isinstance(target, Postcard):
+            target_data = {"sender_id": target.sender_id, "content": target.content}
+        elif target is not None:
+            target_data = {"status": target.status, "nickname": target.nickname}
+        await repository.audit(operator, "VIEW_REPORT", report_id)
+        return ApiResponse(data={
+            **report_data(report).model_dump(),
+            "reporter_id": report.reporter_id,
+            "detail": report.detail,
+            "target": target_data,
+        })
+
+    @app.get("/internal/v1/reports/{report_id}/image", include_in_schema=False)
+    async def moderation_report_image(
+        report_id: UUID,
+        operator: Annotated[str, Depends(moderation_operator)],
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+        storage: Annotated[PhotoStorage, Depends(get_photo_storage)],
+    ) -> RedirectResponse:
+        _, target = await repository.moderation_target(report_id)
+        if not isinstance(target, Photo) or not target.storage_key or target.purge_available_at:
+            raise ApiError(404, "PHOTO_NOT_FOUND", "사진을 찾을 수 없습니다.")
+        signed_url = await storage.signed_url(target.storage_key, 60)
+        await repository.audit(operator, "VIEW_PHOTO", report_id)
+        return RedirectResponse(signed_url, headers={"Cache-Control": "no-store"})
+
     @app.patch(
         "/internal/v1/reports/{report_id}/status",
         status_code=status.HTTP_204_NO_CONTENT,
@@ -1398,17 +1480,26 @@ def create_app(
     async def update_report_status(
         report_id: UUID,
         request: UpdateReportStatusRequest,
+        operator: Annotated[str, Depends(moderation_operator)],
         repository: Annotated[ReportRepository, Depends(get_report_repository)],
-        moderation_key: Annotated[str | None, Header(alias="X-DALM-Moderation-Key")] = None,
     ) -> None:
-        expected_key = resolved_settings.moderation_api_key
-        if expected_key is None:
-            raise ApiError(503, "MODERATION_NOT_CONFIGURED", "신고 처리 인증이 설정되지 않았습니다.")
-        if moderation_key is None or not hmac.compare_digest(
-            moderation_key.encode(), expected_key.encode(),
-        ):
-            raise ApiError(401, "INVALID_MODERATION_KEY", "신고 처리 인증에 실패했습니다.")
-        await repository.update_status(report_id, request.status)
+        await repository.update_status(report_id, request.status, operator)
+
+    @app.post(
+        "/internal/v1/reports/{report_id}/actions",
+        status_code=status.HTTP_204_NO_CONTENT,
+        include_in_schema=False,
+    )
+    async def enforce_report(
+        report_id: UUID,
+        request: ModerationActionRequest,
+        operator: Annotated[str, Depends(moderation_operator)],
+        repository: Annotated[ReportRepository, Depends(get_report_repository)],
+        token_service: Annotated[TokenService, Depends(get_token_service)],
+    ) -> None:
+        user_id = await repository.enforce(report_id, operator, request.action)
+        if user_id is not None:
+            await token_service.restrict(str(user_id))
 
     @app.get(
         "/v1/blocks",

@@ -79,7 +79,7 @@ class UserStats(BaseModel):
 
     photo_count: int = Field(ge=0, description="등록한 전체 사진 수")
     match_count: int = Field(ge=0, description="성사된 전체 매칭 수")
-    received_postcard_count: int = Field(default=0, ge=0, description="받은 전체 엽서 수")
+    received_postcard_count: int = Field(default=0, ge=0, description="받은 엽서함에 표시되는 전체 엽서 수")
 
 
 class UserProfile(BaseModel):
@@ -355,11 +355,19 @@ class MomentListData(BaseModel):
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
 
+class PeakRegistrationTimeRange(BaseModel):
+    start_time: str = Field(description="시작 시각 (HH:MM, 포함)")
+    end_time: str = Field(description="종료 시각 (HH:MM, 미포함). 자정은 24:00")
+
+
 class MonthlyMomentSummaryData(BaseModel):
     month: str = Field(description="조회 월 (YYYY-MM)")
     photo_count: int = Field(ge=0, description="해당 월에 등록하고 검증을 통과한 사진 수")
     analyzed_photo_count: int = Field(ge=0, description="분류 태그가 있는 사진 수")
     registration_hours: dict[int, int] = Field(description="한국 시간 기준 시간대별 사진 등록 수")
+    peak_registration_time_range: PeakRegistrationTimeRange | None = Field(
+        description="한국 시간 기준 등록 수가 가장 많은 3시간 구간. 동률이면 가장 이른 구간, 사진이 없으면 null"
+    )
     feature_counts: dict[str, dict[str, int]] = Field(description="이미지 특징별 태그 등장 사진 수")
 
 

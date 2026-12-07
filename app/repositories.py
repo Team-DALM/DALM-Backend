@@ -150,7 +150,16 @@ class UserRepository:
                 )
             ).scalar_one()
         )
-        return photo_count, match_count, 0
+        received_postcard_count = (
+            await self._session.execute(
+                select(func.count(Postcard.id)).where(
+                    Postcard.receiver_id == user_id,
+                    Postcard.receiver_deleted_at.is_(None),
+                    Postcard.receiver_hidden_at.is_(None),
+                )
+            )
+        ).scalar_one()
+        return photo_count, match_count, received_postcard_count
 
     async def _commit_profile_change(self) -> None:
         try:

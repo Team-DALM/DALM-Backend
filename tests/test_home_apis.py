@@ -517,5 +517,6 @@ def test_monthly_summary_counts_actual_tags_and_seoul_hours() -> None:
         "photo_count": 2,
         "analyzed_photo_count": 1,
         "registration_hours": {"21": 2},
+        "peak_registration_time_range": {"start_time": "21:00", "end_time": "24:00"},
         "feature_counts": {"scene": {"창가": 1}},
     }

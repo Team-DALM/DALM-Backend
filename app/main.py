@@ -95,6 +95,7 @@ from app.schemas import (
     NotificationData,
     NotificationListData,
     NotificationSettingsData,
+    PeakRegistrationTimeRange,
     PhotoEmbeddingResultRequest,
     PhotoRejection,
     PhotoValidationClaimData,
@@ -1083,11 +1084,22 @@ def create_app(
             analyzed += bool(photo_features)
             for feature, tags in photo_features.items():
                 features[feature].update(set(tags))
+        peak_time_range = None
+        if hours:
+            start_hour = max(
+                range(0, 24, 3),
+                key=lambda start: sum(hours[hour] for hour in range(start, start + 3)),
+            )
+            peak_time_range = PeakRegistrationTimeRange(
+                start_time=f"{start_hour:02d}:00",
+                end_time=f"{start_hour + 3:02d}:00",
+            )
         return ApiResponse(data=MonthlyMomentSummaryData(
             month=start.isoformat()[:7],
             photo_count=len(photos),
             analyzed_photo_count=analyzed,
             registration_hours=dict(hours),
+            peak_registration_time_range=peak_time_range,
             feature_counts=dict(features),
         ))
 

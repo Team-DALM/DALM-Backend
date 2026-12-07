@@ -1170,6 +1170,7 @@ components:
         received_postcard_count:
           type: integer
           minimum: 0
+          description: 받은 엽서함에 표시되는 전체 엽서 수
 
     UserResponse:
       allOf:
@@ -1850,7 +1851,7 @@ components:
           properties:
             data:
               type: object
-              required: [month, photo_count, analyzed_photo_count, registration_hours, feature_counts]
+              required: [month, photo_count, analyzed_photo_count, registration_hours, peak_registration_time_range, feature_counts]
               properties:
                 month:
                   type: string
@@ -1862,6 +1863,17 @@ components:
                   type: object
                   additionalProperties:
                     type: integer
+                peak_registration_time_range:
+                  type: [object, 'null']
+                  description: 한국 시간 기준 자정부터 나눈 3시간 구간 중 사진 등록 수가 가장 많은 구간. 동률이면 가장 이른 구간, 사진이 없으면 null
+                  required: [start_time, end_time]
+                  properties:
+                    start_time:
+                      type: string
+                      description: 시작 시각 (HH:MM, 포함)
+                    end_time:
+                      type: string
+                      description: 종료 시각 (HH:MM, 미포함). 자정은 24:00
                 feature_counts:
                   type: object
                   additionalProperties:

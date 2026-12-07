@@ -491,6 +491,17 @@ class NotificationRepository:
         )
         await self._session.commit()
 
+    async def delete(self, user_id: UUID, notification_id: UUID) -> None:
+        result = await self._session.execute(
+            update(Notification)
+            .where(Notification.id == notification_id, Notification.user_id == user_id)
+            .values(deleted_at=func.coalesce(Notification.deleted_at, datetime.now(UTC)))
+            .returning(Notification.id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise ApiError(404, "NOTIFICATION_NOT_FOUND", "알림을 찾을 수 없습니다.")
+        await self._session.commit()
+
 
 @dataclass(frozen=True)
 class PostcardRow:

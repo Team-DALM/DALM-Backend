@@ -1421,6 +1421,21 @@ def create_app(
     ) -> None:
         await repository.mark_all_read(authenticated_user_id(claims))
 
+    @app.delete(
+        "/v1/notifications/{notification_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["Notifications"],
+        summary="알림 삭제",
+        description="로그인 사용자의 알림 한 건을 삭제합니다. 이미 삭제한 경우에도 성공으로 처리합니다.",
+        responses={404: {"description": "알림을 찾을 수 없음"}},
+    )
+    async def delete_notification(
+        notification_id: UUID,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[NotificationRepository, Depends(get_notification_repository)],
+    ) -> None:
+        await repository.delete(authenticated_user_id(claims), notification_id)
+
     def postcard_data(row: PostcardRow) -> PostcardData:
         return PostcardData(
             id=row.id,

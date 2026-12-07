@@ -38,6 +38,10 @@ class FakeRepository:
     async def register_device(self, user_id, token, platform):
         self.device = (user_id, token, platform)
 
+    async def unregister_device(self, user_id, token):
+        if self.device and self.device[:2] == (user_id, token):
+            self.device = None
+
     async def get_settings(self, user_id):
         return self.settings
 
@@ -69,6 +73,25 @@ def test_register_device_token():
     )
     assert response.status_code == 204
     assert repository.device == (USER_ID, "fcm-token", "IOS")
+
+
+def test_unregister_device_is_scoped_to_the_authenticated_owner():
+    client, headers, repository = make_client()
+    other_user = UUID("22222222-2222-2222-2222-222222222222")
+    asyncio.run(repository.register_device(other_user, "fcm-token", "IOS"))
+    request = {"token": " fcm-token "}
+    assert client.request("DELETE", "/v1/device-tokens", json=request).status_code == 401
+    assert (
+        client.request("DELETE", "/v1/device-tokens", headers=headers, json=request).status_code
+        == 204
+    )
+    assert repository.device == (other_user, "fcm-token", "IOS")
+
+    asyncio.run(repository.register_device(USER_ID, "fcm-token", "IOS"))
+    for _ in range(2):
+        response = client.request("DELETE", "/v1/device-tokens", headers=headers, json=request)
+        assert response.status_code == 204
+        assert repository.device is None
 
 
 def test_get_and_patch_notification_settings():

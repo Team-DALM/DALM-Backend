@@ -76,6 +76,7 @@ from app.schemas import (
     BlockedUserListData,
     CreatePhotoData,
     CreateReportRequest,
+    DeviceTokenRemovalRequest,
     DeviceTokenRequest,
     HomeData,
     HomeMatchSummary,
@@ -1605,10 +1606,11 @@ def create_app(
 
     async def postcard_list(
         mailbox: str, user_id: UUID, repository: PostcardRepository, size: int, cursor: str | None,
-        *, hidden: bool,
+        *, hidden: bool, match_id: UUID | None,
     ) -> ApiResponse[PostcardListData]:
         rows = await repository.list(
-            user_id, mailbox=mailbox, size=size, cursor=decode_cursor(cursor), hidden=hidden
+            user_id, mailbox=mailbox, size=size, cursor=decode_cursor(cursor),
+            hidden=hidden, match_id=match_id,
         )
         has_next = len(rows) > size
         page = rows[:size]
@@ -1616,7 +1618,9 @@ def create_app(
         return ApiResponse(
             data=PostcardListData(
                 items=[postcard_data(row) for row in page],
-                total_count=await repository.count(user_id, mailbox=mailbox, hidden=hidden),
+                total_count=await repository.count(
+                    user_id, mailbox=mailbox, hidden=hidden, match_id=match_id
+                ),
                 next_cursor=next_cursor,
                 has_next=has_next,
             )
@@ -1635,9 +1639,11 @@ def create_app(
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
         hidden: bool = False,
+        match_id: UUID | None = None,
     ) -> ApiResponse[PostcardListData]:
         return await postcard_list(
-            "received", authenticated_user_id(claims), repository, size, cursor, hidden=hidden
+            "received", authenticated_user_id(claims), repository, size, cursor,
+            hidden=hidden, match_id=match_id,
         )
 
     @app.get(
@@ -1653,8 +1659,12 @@ def create_app(
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
         hidden: bool = False,
+        match_id: UUID | None = None,
     ) -> ApiResponse[PostcardListData]:
-        return await postcard_list("sent", authenticated_user_id(claims), repository, size, cursor, hidden=hidden)
+        return await postcard_list(
+            "sent", authenticated_user_id(claims), repository, size, cursor,
+            hidden=hidden, match_id=match_id,
+        )
 
     @app.get(
         "/v1/postcards/{postcard_id}",
@@ -1755,6 +1765,26 @@ def create_app(
         if not token:
             raise ApiError(422, "INVALID_DEVICE_TOKEN", "기기 토큰을 입력해주세요.")
         await repository.register_device(authenticated_user_id(claims), token, request.platform)
+
+    @app.delete(
+        "/v1/device-tokens",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["Notifications"],
+        summary="기기 푸시 토큰 해제",
+        description="본인에게 연결된 기기만 해제합니다. 이미 해제된 토큰도 성공합니다.",
+    )
+    async def unregister_device_token(
+        request: DeviceTokenRemovalRequest,
+        claims: Annotated[TokenClaims, Depends(require_access_token)],
+        repository: Annotated[
+            NotificationPreferenceRepository,
+            Depends(get_notification_preference_repository),
+        ],
+    ) -> None:
+        token = request.token.strip()
+        if not token:
+            raise ApiError(422, "INVALID_DEVICE_TOKEN", "기기 토큰을 입력해주세요.")
+        await repository.unregister_device(authenticated_user_id(claims), token)
 
     @app.get(
         "/v1/notification-settings",

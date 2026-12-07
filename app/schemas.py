@@ -643,10 +643,15 @@ class PostcardListData(BaseModel):
     has_next: bool = Field(description="다음 페이지 존재 여부")
 
 
-class DeviceTokenRequest(BaseModel):
-    """푸시 알림 기기 토큰 등록 요청."""
+class DeviceTokenRemovalRequest(BaseModel):
+    """기기 푸시 토큰 해제 요청."""
 
     token: str = Field(min_length=1, max_length=512, description="FCM 기기 등록 토큰")
+
+
+class DeviceTokenRequest(DeviceTokenRemovalRequest):
+    """푸시 알림 기기 토큰 등록 요청."""
+
     platform: Literal["IOS", "ANDROID"] = Field(description="기기 운영체제")
 
 

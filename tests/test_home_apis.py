@@ -4,12 +4,17 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, insert, update
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from app.config import Settings
 from app.dependencies import get_home_repository
 from app.main import create_app
+from app.models import Block, Match, MatchParticipant, Photo, Report
 from app.repositories import (
     HomeRepository,
     MatchCardRow,
@@ -136,7 +141,7 @@ class FakeHomeRepository:
         return hidden
 
 
-def make_client(repository: FakeHomeRepository) -> tuple[TestClient, str]:
+def make_client(repository: FakeHomeRepository | None) -> tuple[TestClient, str]:
     dependency = FakeDependency()
     app = create_app(
         TEST_SETTINGS,
@@ -198,6 +203,7 @@ def test_today_rejected_photo_can_be_registered_again() -> None:
         "message": "사진이 너무 흐릿해요.",
     }
     assert data["photo"]["remaining_days"] is None
+    assert data["photo"]["match_viewed_at"] is None
 
 
 def test_today_matched_photo_contains_partner_data() -> None:
@@ -219,6 +225,111 @@ def test_today_matched_photo_contains_partner_data() -> None:
     assert result["match_id"] == str(repository.match_card.match_id)
     assert result["partner_image_url"] == "https://example.com/partner.jpg"
     assert result["matched_at"] is not None
+
+
+@pytest.fixture
+def today_match():
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    engine.dialect.type_compiler_instance.visit_UUID = lambda *_args, **_kwargs: "TEXT"
+    # The card query does not use the match's PostgreSQL-only JSONB column.
+    engine.dialect.type_compiler_instance.visit_JSONB = (
+        engine.dialect.type_compiler_instance.visit_JSON
+    )
+    tables = [Photo, Match, MatchParticipant, Block, Report]
+    Photo.metadata.create_all(engine, tables=[model.__table__ for model in tables])
+    partner_id, photo_id, partner_photo_id, match_id = (uuid4() for _ in range(4))
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    with engine.begin() as connection:
+        connection.execute(insert(Photo), [
+            {
+                "id": id_, "user_id": user_id, "status": "MATCHED",
+                "image_url": f"https://example.com/{id_}.jpg", "registered_date": today,
+            }
+            for id_, user_id in [(photo_id, USER_ID), (partner_photo_id, partner_id)]
+        ])
+        connection.execute(insert(Match), {"id": match_id, "explanation": "닮은 빛"})
+        connection.execute(insert(MatchParticipant), [
+            {"match_id": match_id, "user_id": USER_ID, "photo_id": photo_id},
+            {"match_id": match_id, "user_id": partner_id, "photo_id": partner_photo_id},
+        ])
+
+    class AsyncTestSession(Session):
+        async def execute(self, *args, **kwargs):
+            return super().execute(*args, **kwargs)
+
+        async def commit(self):
+            super().commit()
+
+    def repository_for_request():
+        with AsyncTestSession(engine) as session:
+            yield HomeRepository(session)
+
+    client, token = make_client(None)
+    client.app.dependency_overrides[get_home_repository] = repository_for_request
+    partner_token = asyncio.run(
+        client.app.state.token_service.issue_pair(str(partner_id))
+    ).access_token
+    try:
+        yield client, token, partner_token, engine, match_id, partner_id, partner_photo_id
+    finally:
+        engine.dispose()
+
+
+def test_today_match_viewed_at_persists_per_participant(today_match):
+    client, token, partner_token, _, match_id, _, _ = today_match
+    path = "/v1/photos/today"
+    assert client.get(path, headers=auth(token)).json()["data"]["photo"]["match_viewed_at"] is None
+
+    viewed_path = f"/v1/matches/{match_id}/viewed"
+    response = client.patch(viewed_path, headers=auth(token))
+    assert response.status_code == 200
+    viewed_at = response.json()["data"]["viewed_at"]
+    assert datetime.fromisoformat(viewed_at)
+
+    photo_data = client.get(path, headers=auth(token)).json()["data"]["photo"]
+    assert photo_data["match_viewed_at"] == viewed_at
+    assert photo_data["partner_image_url"]
+    assert client.get(path, headers=auth(partner_token)).json()["data"]["photo"]["match_viewed_at"] is None
+    assert client.patch(viewed_path, headers=auth(token)).json()["data"]["viewed_at"] == viewed_at
+
+
+@pytest.mark.parametrize("restriction", [
+    "hidden", "blocked_by_me", "blocked_by_partner", "reported_photo", "reported_user", "deleted",
+])
+def test_today_match_does_not_expose_restricted_partner_photo(today_match, restriction):
+    client, token, _, engine, match_id, partner_id, partner_photo_id = today_match
+    assert client.patch(f"/v1/matches/{match_id}/viewed", headers=auth(token)).status_code == 200
+    with engine.begin() as connection:
+        if restriction == "hidden":
+            connection.execute(
+                update(MatchParticipant)
+                .where(MatchParticipant.user_id == USER_ID)
+                .values(hidden_at=datetime.now(UTC))
+            )
+        elif restriction == "deleted":
+            connection.execute(
+                update(Photo).where(Photo.id == partner_photo_id)
+                .values(status="DELETED", deleted_at=datetime.now(UTC))
+            )
+        elif restriction.startswith("blocked"):
+            blocker, blocked = (
+                (USER_ID, partner_id) if restriction == "blocked_by_me" else (partner_id, USER_ID)
+            )
+            connection.execute(insert(Block), {"blocker_id": blocker, "blocked_id": blocked})
+        else:
+            target_type, target_id = (
+                ("PHOTO", partner_photo_id) if restriction == "reported_photo" else ("USER", partner_id)
+            )
+            connection.execute(insert(Report), {
+                "reporter_id": USER_ID, "target_type": target_type,
+                "target_id": target_id, "reason_code": "OTHER",
+            })
+
+    result = client.get("/v1/photos/today", headers=auth(token)).json()["data"]["photo"]
+    assert result["partner_image_url"] is None
+    assert result["match_viewed_at"] is None
 
 
 def test_get_photo_checks_owner_and_returns_detail() -> None:

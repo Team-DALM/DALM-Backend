@@ -123,6 +123,7 @@ from app.schemas import (
     SendPostcardRequest,
     TodayPhoto,
     TodayPhotoData,
+    TodayPhotoWithMatchStatus,
     TokenPair,
     UnviewedMatch,
     UnviewedMatchData,
@@ -884,7 +885,31 @@ def create_app(
         response_model=ApiResponse[TodayPhotoData],
         tags=["Photos"],
         summary="오늘의 사진 조회",
-        description="로그인 사용자가 오늘 등록한 사진과 처리·매칭 상태를 조회합니다.",
+        description="로그인 사용자가 오늘 등록한 사진과 본인의 매칭 확인 시각을 조회합니다.",
+        responses={
+            200: {
+                "content": {
+                    "application/json": {
+                        "example": {
+                            "data": {
+                                "can_register": False,
+                                "photo": {
+                                    "id": "11111111-1111-4111-8111-111111111111",
+                                    "status": "MATCHED",
+                                    "image_url": "/v1/photos/11111111-1111-4111-8111-111111111111/image",
+                                    "registered_at": "2026-12-09T01:00:00Z",
+                                    "match_id": "22222222-2222-4222-8222-222222222222",
+                                    "partner_image_url": "/v1/photos/33333333-3333-4333-8333-333333333333/image",
+                                    "matched_at": "2026-12-09T03:00:00Z",
+                                    "match_viewed_at": "2026-12-09T03:15:00Z",
+                                },
+                            },
+                            "error": None,
+                        },
+                    },
+                },
+            },
+        },
     )
     async def get_today_photo(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
@@ -905,7 +930,7 @@ def create_app(
         return ApiResponse(
             data=TodayPhotoData(
                 can_register=photo.status == "REJECTED",
-                photo=TodayPhoto(
+                photo=TodayPhotoWithMatchStatus(
                     id=photo.id,
                     status=photo.status,
                     image_url=photo.image_url,
@@ -921,6 +946,7 @@ def create_app(
                     match_id=match.match_id if match else None,
                     partner_image_url=match.partner_image_url if match else None,
                     matched_at=match.matched_at if match else None,
+                    match_viewed_at=match.viewed_at if match else None,
                     distance_km=match.distance_km if match else None,
                     search_candidate_count=getattr(photo, "search_candidate_count", None),
                 ),

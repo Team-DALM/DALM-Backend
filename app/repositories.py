@@ -241,6 +241,7 @@ class MatchCardRow:
     ai_title: str | None
     matched_at: datetime
     distance_km: int | None = None
+    viewed_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -1159,6 +1160,44 @@ class HomeRepository:
         photo.rejection_message = None
         await self._session.commit()
 
+    @staticmethod
+    def _visible_match_filters(user_id, partner, partner_photo):
+        return (
+            MatchParticipant.hidden_at.is_(None),
+            Photo.deleted_at.is_(None),
+            partner_photo.c.deleted_at.is_(None),
+            partner_photo.c.status != "DELETED",
+            ~exists(
+                select(Block.blocked_id).where(
+                    or_(
+                        and_(
+                            Block.blocker_id == user_id,
+                            Block.blocked_id == partner.c.user_id,
+                        ),
+                        and_(
+                            Block.blocker_id == partner.c.user_id,
+                            Block.blocked_id == user_id,
+                        ),
+                    )
+                )
+            ),
+            ~exists(
+                select(Report.id).where(
+                    Report.reporter_id == user_id,
+                    or_(
+                        and_(
+                            Report.target_type == "PHOTO",
+                            Report.target_id == partner.c.photo_id,
+                        ),
+                        and_(
+                            Report.target_type == "USER",
+                            Report.target_id == partner.c.user_id,
+                        ),
+                    ),
+                )
+            ),
+        )
+
     async def get_match_card_for_photo(self, user_id: UUID, photo_id: UUID) -> MatchCardRow | None:
         mine = MatchParticipant
         partner = MatchParticipant.__table__.alias("partner")
@@ -1175,6 +1214,7 @@ class HomeRepository:
                 Photo.longitude_cell,
                 partner_photo.c.latitude_cell,
                 partner_photo.c.longitude_cell,
+                mine.viewed_at,
             )
             .join(mine, mine.match_id == Match.id)
             .join(Photo, Photo.id == mine.photo_id)
@@ -1183,10 +1223,18 @@ class HomeRepository:
                 (partner.c.match_id == Match.id) & (partner.c.user_id != user_id),
             )
             .join(partner_photo, partner_photo.c.id == partner.c.photo_id)
-            .where(mine.user_id == user_id, mine.photo_id == photo_id)
+            .where(
+                mine.user_id == user_id,
+                mine.photo_id == photo_id,
+                *self._visible_match_filters(user_id, partner, partner_photo),
+            )
         )
         row = result.one_or_none()
-        return MatchCardRow(*row[:6], approximate_distance_km(*row[6:10])) if row else None
+        if row is None:
+            return None
+        return MatchCardRow(
+            *row[:6], distance_km=approximate_distance_km(*row[6:10]), viewed_at=row[10]
+        )
 
     async def list_searching_photos(
         self,
@@ -1525,39 +1573,8 @@ class HomeRepository:
         filters = (
             mine.user_id == user_id,
             mine.viewed_at.is_(None),
-            mine.hidden_at.is_(None),
             Photo.registered_date != today,
-            Photo.deleted_at.is_(None),
-            partner_photo.c.deleted_at.is_(None),
-            ~exists(
-                select(Block.blocked_id).where(
-                    or_(
-                        and_(
-                            Block.blocker_id == user_id,
-                            Block.blocked_id == partner.c.user_id,
-                        ),
-                        and_(
-                            Block.blocker_id == partner.c.user_id,
-                            Block.blocked_id == user_id,
-                        ),
-                    )
-                )
-            ),
-            ~exists(
-                select(Report.id).where(
-                    Report.reporter_id == user_id,
-                    or_(
-                        and_(
-                            Report.target_type == "PHOTO",
-                            Report.target_id == partner.c.photo_id,
-                        ),
-                        and_(
-                            Report.target_type == "USER",
-                            Report.target_id == partner.c.user_id,
-                        ),
-                    ),
-                )
-            ),
+            *self._visible_match_filters(user_id, partner, partner_photo),
         )
         base = (
             select(
@@ -1599,19 +1616,25 @@ class HomeRepository:
         return (MatchCardRow(*row[:6], approximate_distance_km(*row[6:10])) if row else None, count)
 
     async def mark_match_viewed(self, user_id: UUID, match_id: UUID) -> datetime | None:
-        result = await self._session.execute(
-            select(MatchParticipant).where(
-                MatchParticipant.match_id == match_id,
-                MatchParticipant.user_id == user_id,
-            )
+        participant_filter = (
+            MatchParticipant.match_id == match_id,
+            MatchParticipant.user_id == user_id,
         )
-        participant = result.scalar_one_or_none()
-        if participant is None:
-            return None
-        if participant.viewed_at is None:
-            participant.viewed_at = datetime.now(UTC)
+        result = await self._session.execute(
+            update(MatchParticipant)
+            .where(*participant_filter, MatchParticipant.viewed_at.is_(None))
+            .values(viewed_at=datetime.now(UTC))
+            .returning(MatchParticipant.viewed_at)
+        )
+        viewed_at = result.scalar_one_or_none()
+        if viewed_at is not None:
             await self._session.commit()
-        return participant.viewed_at
+            return viewed_at
+
+        result = await self._session.execute(
+            select(MatchParticipant.viewed_at).where(*participant_filter)
+        )
+        return result.scalar_one_or_none()
 
 
 REJECTION_MESSAGES = {

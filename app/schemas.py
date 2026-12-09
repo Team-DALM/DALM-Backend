@@ -306,11 +306,19 @@ class TodayPhoto(BaseModel):
 
 
 
+class TodayPhotoWithMatchStatus(TodayPhoto):
+    match_viewed_at: datetime | None = Field(
+        default=None,
+        description="요청 사용자가 이 매칭을 처음 확인한 시각. 미확인 또는 조회 가능한 매칭이 없으면 null",
+        examples=["2026-12-09T03:15:00Z", None],
+    )
+
+
 class TodayPhotoData(BaseModel):
     """오늘의 사진 조회 결과."""
 
     can_register: bool = Field(description="오늘 사진을 등록할 수 있는지 여부")
-    photo: TodayPhoto | None = Field(description="오늘 등록한 사진. 없으면 null")
+    photo: TodayPhotoWithMatchStatus | None = Field(description="오늘 등록한 사진. 없으면 null")
 
 
 class MomentPhoto(BaseModel):

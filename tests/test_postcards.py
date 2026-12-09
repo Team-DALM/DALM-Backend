@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -148,17 +149,6 @@ def test_send_postcard_rejects_blank_content():
         ("정말 시.발!", "POSTCARD_PROFANITY_NOT_ALLOWED"),
         ("ㅅㅂ", "POSTCARD_PROFANITY_NOT_ALLOWED"),
         ("ＦＵＣＫ you", "POSTCARD_PROFANITY_NOT_ALLOWED"),
-        ("０１０－１２３４－５６７８로 연락해", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("+82 (0)10 1234 5678", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("02-123-4567", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("연락은 01012345678", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("010\u200b-1234-5678", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("카카오 톡 아이디는 test.user_12", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("KakaoTalk ID: wave12", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("카톡: 물결12", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("user @ example . com", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("인스타 @wave12", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
-        ("open.kakao.com/o/demo", "POSTCARD_CONTACT_INFO_NOT_ALLOWED"),
         ("\u200b\u200d", "INVALID_POSTCARD_CONTENT"),
     ],
 )
@@ -186,6 +176,9 @@ def test_send_postcard_filters_before_writing_or_notifying(content, code):
         "나는 당시 발자국을 따라 걸었어요.",
         "2026-12-09 오후 3시 사진이에요.",
         "카카오톡 앱에서 찍은 사진처럼 따뜻하네요.",
+        "전화 010-1234-5678, 카카오톡 ID: wave12",
+        "이메일은 user@example.com, 인스타는 @wave12",
+        "https://open.kakao.com/o/demo",
         "A class assignment about the old town",
         "  ＤＡＬＭ에서 본 구름 ☁️  ",
     ],
@@ -219,7 +212,7 @@ def test_send_postcard_preserves_allowed_text(content):
 
 def test_send_postcard_preserves_accepted_idempotent_replays():
     session = Mock()
-    existing = row()
+    existing = replace(row(), content="기존에 발송한 엽서, 씨발")
     session.execute = AsyncMock(return_value=Mock(scalar_one_or_none=Mock(return_value=existing.id)))
     session.commit = AsyncMock()
     repository = PostcardRepository(session)
@@ -229,7 +222,7 @@ def test_send_postcard_preserves_accepted_idempotent_replays():
     response = client.post(
         f"/v1/matches/{existing.match_id}/postcards",
         headers={**headers, "Idempotency-Key": str(uuid4())},
-        json={"content": "기존에 발송한 엽서 010-1234-5678"},
+        json={"content": existing.content},
     )
 
     assert response.status_code == 201

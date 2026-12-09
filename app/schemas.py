@@ -613,7 +613,7 @@ class SendPostcardRequest(BaseModel):
     content: str = Field(
         min_length=1,
         max_length=200,
-        description="엽서 본문. 공백 제거 후 1~200자. 욕설·비속어와 연락처는 발송할 수 없음",
+        description="엽서 본문. 공백 제거 후 1~200자. 욕설·비속어는 발송할 수 없음",
     )
 
 

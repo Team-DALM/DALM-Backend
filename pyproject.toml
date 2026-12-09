@@ -13,7 +13,7 @@ dependencies = [
   "boto3>=1.36,<2",
   "cryptography>=43,<47",
   # AI 파트 후보 점수. 커밋(또는 태그)을 고정해 두고, AI가 버전을 올리면 함께 올린다.
-  "dalm-scoring @ git+https://github.com/Team-DALM/DALM-AI@44fd270#subdirectory=packages/dalm-scoring",
+  "dalm-scoring @ git+https://github.com/Team-DALM/DALM-AI@44fd2709ef2068199f07df7838ded0ff87c0e858#subdirectory=packages/dalm-scoring",
   "fastapi>=0.115,<1",
   "firebase-admin>=6.5,<8",
   "httpx>=0.27,<1",

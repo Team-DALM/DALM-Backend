@@ -2,7 +2,7 @@
 
 서로 다른 사람의 사진에서 닮은 순간을 발견하고 엽서를 주고받는 **DALM**의 FastAPI 백엔드입니다. Flutter 앱에 REST API를 제공하고 인증, 사진 등록, AI 매칭, 엽서, 알림과 안전 기능을 처리합니다.
 
-- [운영 API](https://dalm-api.duckdns.org) · [Swagger UI](https://dalm-api.duckdns.org/docs) · [OpenAPI JSON](https://dalm-api.duckdns.org/openapi.json)
+- [Swagger UI](https://dalm-api.duckdns.org/docs) · [OpenAPI JSON](https://dalm-api.duckdns.org/openapi.json)
 - [로컬 Swagger UI](http://localhost:8000/docs) · [로컬 OpenAPI JSON](http://localhost:8000/openapi.json)
 
 ## 구현 범위

@@ -646,3 +646,28 @@ def test_monthly_summary_counts_actual_tags_and_seoul_hours() -> None:
         "feature_counts": {"scene": {"창가": 1}},
         "feature_percentages": {"scene": {"창가": 100}},
     }
+
+
+def test_monthly_summary_shows_korean_names_for_ai_label_codes() -> None:
+    repository = FakeHomeRepository()
+
+    async def ai_labels(user_id, month):
+        return [
+            (datetime(2026, 12, 1, 12, tzinfo=UTC),
+             {"scene": ["alley", "evening"], "objects": ["umbrella"], "mood": ["calm"]}),
+            (datetime(2026, 12, 2, 12, tzinfo=UTC), {"scene": ["alley"], "objects": ["new_code"]}),
+        ]
+
+    repository.list_monthly_photo_features = ai_labels
+    client, token = make_client(repository)
+    data = client.get(
+        "/v1/moments/monthly-summary?month=2026-12", headers=auth(token)
+    ).json()["data"]
+
+    assert data["summary_text"] == "이번 달에는 ‘골목’ 장면을 가장 많이 담았어요."
+    assert data["feature_counts"] == {
+        "scene": {"골목": 2, "저녁": 1},
+        "objects": {"우산": 1, "new_code": 1},
+        "mood": {"차분한": 1},
+    }
+    assert data["feature_percentages"]["scene"] == {"골목": 100, "저녁": 50}

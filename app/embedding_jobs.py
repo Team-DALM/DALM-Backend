@@ -4,6 +4,7 @@ import math
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from dalm_scoring import josa, load_scorer
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +13,19 @@ from app.errors import ApiError
 from app.match_ranking import FeatureScores, MatchCandidate, rank_candidates
 from app.matching import SqlMatchFinalizationStore, finalize_match
 from app.models import MatchParticipant, Photo, PhotoEmbedding, PhotoEmbeddingJob
-from app.photo_embeddings import PhotoEmbeddingData, SqlPhotoEmbeddingStore
+from app.photo_embeddings import EmbeddingCandidate, PhotoEmbeddingData, SqlPhotoEmbeddingStore
+
+# AI 파트가 관리하는 후보 점수(DALM-AI packages/dalm-scoring). 가중치·기준·설명 문장이 들어 있다.
+AI_SCORER = load_scorer()
+_AI_VOCAB = AI_SCORER.config["vocab"]
+AI_LABEL_KO = {
+    **{code: entry["ko"] for code, entry in _AI_VOCAB["entries"].items()},
+    **{code: entry["ko"] for code, entry in _AI_VOCAB.get("object_groups", {}).items()},
+}
+
+
+def label_ko(code: str) -> str:
+    return AI_LABEL_KO.get(code, code)
 
 
 class PhotoEmbeddingJobRepository:
@@ -179,35 +192,59 @@ async def orchestrate_match(session: AsyncSession, photo_id: UUID) -> UUID | Non
         return await session.scalar(
             select(MatchParticipant.match_id).where(MatchParticipant.photo_id == photo_id)
         )
-    by_id = {candidate.photo_id: candidate for candidate in candidates}
-    ranked = rank_candidates(
-        [MatchCandidate(item.photo_id, score_embeddings(source_data, item.embedding)) for item in candidates]
-    )
+    ranked = rank_for_match(source_data, candidates)
+    use_ai = source_data.model_name == AI_SCORER.config["encoder"]["name"]
     await session.execute(
         update(Photo).where(Photo.id == photo_id, Photo.status == "SEARCHING")
         .values(search_candidate_count=len(candidates))
     )
     await session.commit()
-    for item in ranked:
-        candidate = by_id[item.photo_id]
-        explanation = _explanation(item.scores)
+    for candidate_id, explanation, similarity_scores in ranked:
         try:
             return await finalize_match(
-                SqlMatchFinalizationStore(session, similarity_scores={
-                    "scene": item.scores.scene,
-                    "composition": item.scores.composition,
-                    "color": item.scores.color,
-                    "mood": item.scores.mood,
-                    "overall": item.final_score,
-                }),
+                SqlMatchFinalizationStore(
+                    session, similarity_scores=similarity_scores, create_explanation_job=use_ai
+                ),
                 photo_id,
-                candidate.photo_id,
+                candidate_id,
                 explanation=explanation,
             )
         except ApiError as exc:
             if exc.code not in {"MATCH_CANDIDATE_CHANGED", "USER_BLOCKED", "SEARCH_PERIOD_EXPIRED"}:
                 raise
     return None
+
+
+def _ai_features(data: PhotoEmbeddingData) -> dict:
+    return {"scene": data.scene, "object_action": data.object_action, "composition": data.composition,
+            "color": data.color, "mood": data.mood, "labels": data.labels}
+
+
+def rank_for_match(
+    source: PhotoEmbeddingData, candidates: list[EmbeddingCandidate]
+) -> list[tuple[UUID, str, dict[str, float]]]:
+    """매칭 확정을 시도할 후보 (photo_id, 설명, 점수) 목록, 좋은 순.
+
+    AI 모델 벡터면 AI 점수(dalm_scoring)로 기준 점수(match_threshold) 이상만, mock 벡터면 기존 계산을 쓴다.
+    """
+    if source.model_name == AI_SCORER.config["encoder"]["name"]:
+        ranked = AI_SCORER.rank(_ai_features(source), [
+            {"photo_id": item.photo_id, **_ai_features(item.embedding)} for item in candidates
+        ])
+        return [
+            (item["photo_id"], item["explanation"], {**item["scores"], "overall": item["final_score"]})
+            for item in ranked if AI_SCORER.is_match(item["final_score"])
+        ]
+    legacy = rank_candidates(
+        [MatchCandidate(item.photo_id, score_embeddings(source, item.embedding)) for item in candidates]
+    )
+    return [
+        (item.photo_id, _explanation(item.scores), {
+            "scene": item.scores.scene, "composition": item.scores.composition,
+            "color": item.scores.color, "mood": item.scores.mood, "overall": item.final_score,
+        })
+        for item in legacy
+    ]
 
 
 def _data(row: PhotoEmbedding) -> PhotoEmbeddingData:
@@ -229,4 +266,5 @@ def _explanation(scores: FeatureScores) -> str:
         "color": scores.color, "mood": scores.mood,
     }
     top = sorted(values, key=values.get, reverse=True)[:2]
-    return f"{labels[top[0]]}과 {labels[top[1]]}이 닮은 순간이에요."
+    first, second = labels[top[0]], labels[top[1]]
+    return f"{josa(first, '과', '와')} {josa(second, '이', '가')} 닮은 순간이에요."

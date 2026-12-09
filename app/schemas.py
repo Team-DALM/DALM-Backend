@@ -724,3 +724,15 @@ class PhotoEmbeddingResultRequest(BaseModel):
     labels: dict[str, list[str]] = Field(default_factory=dict, description="설명용 특징 라벨")
     model_name: str = Field(min_length=1, max_length=100, description="임베딩 모델 이름")
     model_version: str = Field(min_length=1, max_length=50, description="임베딩 모델 버전")
+
+
+class MatchExplanationResultRequest(BaseModel):
+    """AI 워커가 돌려주는 매칭 설명 문장. source가 VLM일 때만 matches.explanation을 바꾼다."""
+
+    worker_id: str = Field(min_length=1, max_length=100, description="작업을 선점한 워커 식별자")
+    explanation: str = Field(min_length=1, max_length=200, description="닮은 이유 문장")
+    source: Literal["VLM", "TEMPLATE"] = Field(description="VLM이 쓴 문장인지, 템플릿 대체 문장인지")
+    fallback_reason: str | None = Field(default=None, max_length=50, description="템플릿으로 대체한 이유")
+    llm_model: str | None = Field(default=None, max_length=100, description="문장을 쓴 VLM 모델")
+    model_name: str = Field(min_length=1, max_length=100, description="설명 모델 이름")
+    model_version: str = Field(min_length=1, max_length=50, description="설명 모델 버전")

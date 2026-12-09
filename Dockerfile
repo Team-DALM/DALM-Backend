@@ -6,6 +6,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN addgroup --system dalm && adduser --system --ingroup dalm dalm
 
 COPY --chmod=644 pyproject.toml README.md ./

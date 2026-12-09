@@ -39,7 +39,7 @@ from app.dependencies import (
     get_user_repository,
     require_access_token,
 )
-from app.embedding_jobs import PhotoEmbeddingJobRepository, orchestrate_match
+from app.embedding_jobs import PhotoEmbeddingJobRepository, label_ko, orchestrate_match
 from app.errors import (
     ApiError,
     api_error_handler,
@@ -47,6 +47,7 @@ from app.errors import (
     request_validation_error_handler,
 )
 from app.kakao import KakaoClient
+from app.match_explanations import MatchExplanationJobRepository
 from app.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation, Postcard, Report
 from app.photo_embeddings import PhotoEmbeddingData
 from app.photo_storage import (
@@ -86,6 +87,7 @@ from app.schemas import (
     LoginProviderData,
     MatchDetailData,
     MatchedPhoto,
+    MatchExplanationResultRequest,
     MatchPartner,
     MatchRatingData,
     MatchRatingRequest,
@@ -857,6 +859,75 @@ def create_app(
                                  "attempt_count": job.attempt_count,
                                  "next_attempt_at": job.next_attempt_at})
 
+    @app.post(
+        "/internal/v1/match-explanations/claim", tags=["Internal"],
+        summary="매칭 설명 작업 선점",
+        description="확정된 매칭의 두 사진으로 닮은 이유 문장을 쓸 작업 하나를 선점합니다.",
+    )
+    async def claim_match_explanation(
+        body: PhotoValidationClaimRequest,
+        session: Annotated[AsyncSession, Depends(get_session)],
+        storage: Annotated[PhotoStorage, Depends(get_photo_storage)],
+        internal_key: Annotated[str | None, Header(alias="X-DALM-Internal-Key")] = None,
+    ):
+        verify_internal_key(internal_key)
+        claimed = await MatchExplanationJobRepository(session).claim_next(
+            worker_id=body.worker_id, lease_seconds=resolved_settings.validation_lease_seconds
+        )
+        if claimed is None:
+            return ApiResponse(data={"job": None})
+        job, match, photos, labels = claimed
+        ttl = resolved_settings.photo_signed_url_ttl_seconds
+        source, candidate = photos
+        return ApiResponse(data={"job": {
+            "job_id": job.id, "match_id": match.id,
+            "source_photo_id": source.id, "candidate_photo_id": candidate.id,
+            "source_image_url": await storage.signed_url(source.storage_key, ttl),
+            "candidate_image_url": await storage.signed_url(candidate.storage_key, ttl),
+            "explanation": match.explanation,
+            "source_labels": labels.get(source.id) or {},
+            "candidate_labels": labels.get(candidate.id) or {},
+            "attempt": job.attempt_count,
+        }})
+
+    @app.post(
+        "/internal/v1/match-explanations/{job_id}/result", tags=["Internal"],
+        summary="매칭 설명 결과 반영",
+        description="VLM 문장이면 매칭 설명을 바꾸고, 템플릿이면 기존 문장을 유지합니다.",
+    )
+    async def apply_match_explanation_result(
+        job_id: UUID,
+        body: MatchExplanationResultRequest,
+        session: Annotated[AsyncSession, Depends(get_session)],
+        internal_key: Annotated[str | None, Header(alias="X-DALM-Internal-Key")] = None,
+    ):
+        verify_internal_key(internal_key)
+        job = await MatchExplanationJobRepository(session).apply_result(
+            job_id, worker_id=body.worker_id, explanation=body.explanation.strip(),
+            source=body.source, model_name=body.model_name, model_version=body.model_version,
+        )
+        return ApiResponse(data={"job_id": job.id, "match_id": job.match_id, "status": job.status,
+                                 "result_source": job.result_source})
+
+    @app.post(
+        "/internal/v1/match-explanations/{job_id}/failure", tags=["Internal"],
+        summary="매칭 설명 실패 반영", description="실패를 기록하고 재시도 여부를 결정합니다.",
+    )
+    async def fail_match_explanation(
+        job_id: UUID,
+        body: PhotoValidationFailureRequest,
+        session: Annotated[AsyncSession, Depends(get_session)],
+        internal_key: Annotated[str | None, Header(alias="X-DALM-Internal-Key")] = None,
+    ):
+        verify_internal_key(internal_key)
+        job = await MatchExplanationJobRepository(session).record_failure(
+            job_id, **body.model_dump(), max_attempts=resolved_settings.validation_max_attempts,
+            retry_base_seconds=resolved_settings.validation_retry_base_seconds,
+        )
+        return ApiResponse(data={"job_id": job.id, "status": job.status,
+                                 "attempt_count": job.attempt_count,
+                                 "next_attempt_at": job.next_attempt_at})
+
     @app.get(
         "/v1/photos/{photo_id}/image",
         response_class=RedirectResponse,
@@ -1182,7 +1253,7 @@ def create_app(
             }
             analyzed += bool(photo_features)
             for feature, tags in photo_features.items():
-                features[feature].update(set(tags))
+                features[feature].update({label_ko(tag) for tag in tags})
                 photos_by_feature[feature] += 1
         peak_time_range = None
         if hours:

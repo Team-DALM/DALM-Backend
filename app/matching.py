@@ -7,7 +7,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
-from app.models import Block, Match, MatchParticipant, Notification, Photo, User
+from app.models import (
+    Block,
+    Match,
+    MatchExplanationJob,
+    MatchParticipant,
+    Notification,
+    Photo,
+    User,
+)
 from app.notifications import TEMPLATES
 
 
@@ -24,10 +32,16 @@ class MatchFinalizationStore(Protocol):
 
 class SqlMatchFinalizationStore:
     def __init__(
-        self, session: AsyncSession, *, similarity_scores: dict[str, float] | None = None
+        self,
+        session: AsyncSession,
+        *,
+        similarity_scores: dict[str, float] | None = None,
+        create_explanation_job: bool = False,
     ) -> None:
         self._session = session
         self._similarity_scores = similarity_scores
+        # AI 워커가 매칭 설명을 VLM 문장으로 다시 쓰도록 같은 트랜잭션에서 작업을 만든다
+        self._create_explanation_job = create_explanation_job
 
     async def finalize(
         self,
@@ -95,6 +109,8 @@ class SqlMatchFinalizationStore:
                 MatchParticipant(match_id=match_id, user_id=photo.user_id, photo_id=photo.id)
                 for photo in photos
             )
+            if self._create_explanation_job:
+                self._session.add(MatchExplanationJob(match_id=match_id, status="PENDING", attempt_count=0))
             for photo in photos:
                 photo.status = "MATCHED"
                 template = TEMPLATES["MATCHED"]

@@ -1,417 +1,145 @@
 # DALM Backend
 
-서로 다른 사람의 사진에서 우연히 닮은 순간을 발견하고, 한 장의 엽서를 주고받는
-AI 사진 매칭 앱 **DALM**의 FastAPI 백엔드입니다.
+서로 다른 사람의 사진에서 닮은 순간을 발견하고 엽서를 주고받는 **DALM**의 FastAPI 백엔드입니다. Flutter 앱에 REST API를 제공하고 인증, 사진 등록, AI 매칭, 엽서, 알림과 안전 기능을 처리합니다.
 
-Flutter 클라이언트에 REST API를 제공하고 인증, 사용자, 사진, AI 매칭, 엽서,
-알림과 안전 기능의 비즈니스 규칙을 담당합니다.
+- [운영 API](https://dalm-api.duckdns.org) · [Swagger UI](https://dalm-api.duckdns.org/docs) · [OpenAPI JSON](https://dalm-api.duckdns.org/openapi.json)
+- [로컬 Swagger UI](http://localhost:8000/docs) · [로컬 OpenAPI JSON](http://localhost:8000/openapi.json)
 
-## 개발 환경
+## 구현 범위
 
-- Python 3.11 이상
-- FastAPI
-- Uvicorn
-- Pydantic
-- PyJWT
-- SQLAlchemy 2.x + asyncpg + Alembic
-- PostgreSQL 16
-- Redis 7
-- Docker Compose
-- API 형식: REST + JSON, Base path `/v1`
-- 인증: JWT Bearer Access Token + 회전형 Refresh Token
-- 테스트: Pytest + FastAPI TestClient
-- 코드 검사: Ruff
+아래 경로의 기준은 `/v1`입니다. 상태 점검은 경로 접두사 없이 `GET /health`로 API 프로세스를, `GET /ready`로 PostgreSQL과 Redis 연결을 확인합니다.
 
-의존성 버전과 개발 도구는 [`pyproject.toml`](pyproject.toml)에서 관리합니다.
+| 영역 | 주요 경로 | 동작 |
+| --- | --- | --- |
+| 인증 | `/auth/kakao`, `/auth/apple`, `/auth/refresh`, `/auth/logout` | 카카오 Access Token 및 Apple identity token 검증, JWT 발급, Redis를 통한 Refresh Token 회전과 재사용 방지 |
+| 사용자 | `/users/onboarding`, `/users/me`, `/users/me/login-provider` | 약관 동의, 프로필 및 활동 통계, 로그인 수단, 회원 탈퇴 |
+| 홈·사진 | `/home`, `/photos`, `/photos/today`, `/photos/{photo_id}` | 한국 시간 기준 홈 상태와 업로드 가능 여부, 사진 등록·조회·삭제, 분석 진행 상태와 이미지 URL |
+| 순간·매칭 | `/moments`, `/moments/monthly-summary`, `/matches` 하위 경로 | 순간 목록, 월간 대표 등록 시간대와 받은 엽서 수, 다음 미열람 매칭, 상세·열람·평가·숨김 |
+| 엽서 | `/matches/{match_id}/postcards`, `/postcards` 하위 경로 | 매칭 상대에게 발송, 수신·발신함과 상세, 읽음·숨김·삭제. 수신·발신함은 `match_id`로 필터링 가능 |
+| 알림·푸시 | `/notifications`, `/notification-settings`, `/device-tokens` | 알림 조회·읽음·전체 읽음·삭제, 푸시 설정, FCM 기기 토큰 등록·해제 |
+| 안전 | `/reports`, `/blocks` | 신고 등록과 본인 신고 조회, 사용자 차단·해제. 별도 인증이 적용된 내부 신고 검토 API 제공 |
 
-## 현재 구현 범위
+`GET /v1/home`은 오늘 사진, 탐색 중인 사진, 새 매칭을 실제 데이터로 반환합니다. `GET /v1/photos/today`의 `match_viewed_at`은 요청한 참여자가 매칭을 열람한 시각이며, 열람 전에는 `null`입니다. 매칭 상세에는 양쪽 사진, 매칭 설명, 특징별 유사도와 엽서 발송 가능 상태가 포함됩니다.
 
-- `GET /health`: 서버 프로세스 상태 확인
-- `GET /ready`: PostgreSQL·Redis 연결 준비 상태 확인
-- `POST /v1/auth/kakao`: 카카오 로그인 및 신규 사용자 생성
-- `POST /v1/auth/apple`: Apple identityToken 검증, 로그인 및 신규 사용자 생성
-- `POST /v1/auth/refresh`: Access/Refresh Token 재발급
-- `POST /v1/auth/logout`: Bearer Access Token 검증 및 로그아웃 요청
-- `POST /v1/users/onboarding`: 필수 약관 동의 및 닉네임·소개 등록
-- `GET /v1/users/me`: 내 프로필과 활동 통계 조회
-- `PATCH /v1/users/me`: 닉네임·소개 수정
-- `DELETE /v1/users/me`: 회원 탈퇴 처리
-- 공통 성공 응답: `data`, `error`
-- 공통 오류 응답: `error.code`, `error.message`, `error.request_id`
-- Refresh Token 회전 및 동일 토큰 재사용 방지
-- 모델 차원에 독립적인 사진 요소별 pgvector 임베딩 저장
-- 최근 7일 활성 사진 후보 조회와 본인·차단 관계 제외
+프로필 이미지 등록·삭제 요청은 `PROFILE_IMAGE_STORAGE_NOT_CONFIGURED`를 반환합니다. 게시 사진은 비공개 S3에 저장하며, 권한을 확인한 이미지 요청은 유효 시간이 제한된 presigned URL로 리디렉션합니다.
 
-전체 목표 API와 데이터 계약은
-[`docs/openapi/dalm-openapi.yaml`](docs/openapi/dalm-openapi.yaml)을 기준으로 합니다.
+## 사진과 AI 처리
 
-> Refresh Token은 Redis에 TTL과 함께 저장되며 Lua 스크립트로 원자적으로 회전·폐기합니다.
-> 프로필 이미지 등록·삭제는 비공개 Object Storage 설정 완료 후 연결할 예정이며, 현재 요청
-> 시 `PROFILE_IMAGE_STORAGE_NOT_CONFIGURED` 오류를 반환합니다.
+1. 사진 등록은 기본적으로 `VALIDATING`에서 시작합니다. 검증 통과 후 `SEARCHING`으로 전환하고 임베딩 작업을 등록합니다. 로컬에서는 `DALM_MOCK_VALIDATION_ON_UPLOAD=true`로 등록 요청 안에서 검증 통과를 모의할 수 있습니다.
+2. 워커가 사진 요소별 임베딩을 생성하면 API가 pgvector에 저장하고 최근 7일의 활성 후보를 비교합니다. 본인 사진과 차단 관계는 후보에서 제외합니다. 후보 점수에는 `pyproject.toml`에 커밋을 고정한 DALM-AI의 `dalm-scoring` 패키지를 사용합니다.
+3. 매칭 성사 후 별도 작업으로 매칭 설명을 생성합니다. 검증·임베딩·설명 작업은 각각 `/internal/v1/photo-validations`, `/internal/v1/photo-embeddings`, `/internal/v1/match-explanations` 아래의 선점·결과·실패 API로 처리합니다. 워커는 `X-DALM-Internal-Key`로 인증합니다.
+4. 운영의 `photo-maintenance`는 7일 탐색이 끝난 사진을 `EXPIRED`로 전환하고 삭제된 사진의 S3 원본과 검증·임베딩 데이터를 정리합니다. 삭제 요청 및 회원 탈퇴 시 대상 사진은 서비스에서 먼저 숨깁니다.
 
-## Swagger API 문서
+## 운영 구성
 
-- 로컬 Swagger UI: http://localhost:8000/docs
-- 로컬 OpenAPI JSON: http://localhost:8000/openapi.json
+- **개인 AWS EC2 · 시드니 `ap-southeast-2`**에서 HTTPS API, PostgreSQL과 Redis를 운영합니다. 사진 저장소는 비공개 S3이며 EC2 인스턴스 역할로 접근합니다. 학교 AWS 실행서는 이전 이관 기록입니다. [학교 AWS 이관 기록](deploy/aws/README.md)
+- **OCI AI 워커 · 시드니**에서 사진 검증, 임베딩, 매칭 설명을 처리합니다. 워커는 `~/dalm-sydney/worker`에서 Compose 프로젝트 `dalm-sydney`의 `ai-worker`로 실행하며 `../worker-network.yaml`과 `dalm-sydney-tunnel`을 사용합니다. 2026년 12월 10일 배포한 DALM-AI 커밋은 `e387672dea630334abcfa1084d1a470334cc65cf`이며 Gemini 사진 제목 기능이 활성화돼 있습니다.
+- **자동 배포**는 GitHub Actions CI를 통과한 `main`을 시드니 EC2의 `dalm-deploy.timer`와 `/usr/local/sbin/dalm-sydney-deploy`로 배포합니다. 배포 로그는 `sudo journalctl -u dalm-deploy.service`로 확인합니다. 운영 DB에 `0022_match_explanation_jobs`가 적용돼 있습니다.
+- **운영 Compose**는 프로젝트 `dalm-aws`에서 `/opt/dalm/deploy/aws/compose.yaml`과 `/opt/dalm-db/api-network.yaml`을 함께 사용합니다. 운영 환경 파일은 `/opt/dalm/deploy/aws/.env`입니다.
+- **FCM**은 Firebase 프로젝트 `dalm-8c65b`의 Workload Identity Federation 공급자 `ec2-sydney-production`을 사용합니다. `DALM_FCM_PROJECT_ID`와 IMDSv2 기반 외부 계정 설정인 `DALM_FCM_CREDENTIALS_JSON`으로 인증하며 공급자는 시드니 운영 EC2 세션만 허용합니다.
 
-운영 Swagger UI와 OpenAPI JSON은 AWS 운영 API 주소에 각각 `/docs`와
-`/openapi.json`을 붙여 접속합니다. 접속 주소 확인은 [AWS 이관 실행서](deploy/aws/README.md)를 참고하세요.
+운영 접속 전 AWS에서 현재 대상 인스턴스와 퍼블릭 IP를 확인합니다. 시드니 AWS CloudShell에서 SSM으로 접속할 수 있습니다.
 
-로컬 Swagger UI는 아래의 API 서버 실행 명령을 실행한 뒤 접속할 수 있습니다.
-
-## 프로젝트 구조
-
-```text
-DALM/
-├── app/
-│   ├── main.py              # FastAPI 앱과 라우트
-│   ├── config.py            # 환경변수 및 실행 설정
-│   ├── database.py          # SQLAlchemy 비동기 DB 연결
-│   ├── cache.py             # Redis 비동기 연결
-│   ├── dependencies.py      # 인증 등 FastAPI 의존성
-│   ├── errors.py            # 공통 API 오류 응답
-│   ├── schemas.py           # 요청·응답 Pydantic 모델
-│   ├── tokens.py            # JWT 발급·검증·회전
-│   └── token_store.py       # Refresh Token 저장소
-├── alembic/                 # DB 마이그레이션
-├── tests/                   # 단위·통합 테스트
-├── docs/
-│   ├── openapi/             # OpenAPI 및 Swagger UI
-│   ├── notion-db-spec/      # DB·기능 명세
-│   └── notion-dalm-spec-v2/ # 서비스 통합 명세
-├── .github/                 # Pull Request 템플릿과 CI
-├── compose.yaml             # API·PostgreSQL·Redis 개발 환경
-├── Dockerfile              # FastAPI 컨테이너 이미지
-├── CONTRIBUTING.md          # 상세 브랜치 및 협업 규칙
-└── pyproject.toml           # 패키지·도구 설정
+```bash
+aws ssm start-session --region ap-southeast-2 --target i-07da4e0dc50adf680
 ```
 
-## 학교 AWS 이관
+## 로컬 개발
 
-EC2 배포 구성, S3 사진 저장소 및 데이터 보존/전환 절차는
-[학교 AWS 실행서](deploy/aws/README.md)를 참고하세요. 운영은 EC2의 API·PostgreSQL·Redis와
-비공개 S3를 사용합니다. GitHub Actions는 CI를 수행하고 EC2가 검증된 main을 가져와 배포합니다.
-
-## 로컬 실행
-
-### 1. 저장소 준비
+Python 3.11 이상과 Docker Compose가 필요합니다. CI는 Python 3.12에서 실행합니다. 로컬 PostgreSQL 16에는 pgvector를 사용하며 Redis 버전은 7입니다. Python 의존성은 [pyproject.toml](pyproject.toml)에 있습니다.
 
 ```bash
 git clone https://github.com/Team-DALM/DALM-Backend.git
 cd DALM-Backend
-git switch main
+cp .env.example .env
 ```
 
-### 2. 가상환경과 의존성 설치
+`.env`의 `DALM_JWT_SECRET`을 32자 이상의 임의 값으로 바꾼 뒤 실행합니다.
 
 ```bash
+docker compose up --build -d
+docker compose exec api alembic upgrade head
+curl --fail http://localhost:8000/ready
+```
+
+API는 `localhost:8000`, PostgreSQL은 `localhost:5433`, Redis는 `localhost:6380`을 사용합니다. PostgreSQL과 Redis의 호스트 포트는 `POSTGRES_PORT`와 `REDIS_PORT`로 바꿀 수 있습니다. API 로그는 `docker compose logs -f api`, 개발 환경 종료는 `docker compose down`입니다.
+
+### 호스트에서 API 실행
+
+개발 중 자동 재시작이 필요하거나 S3·Apple 로그인·워커용 환경변수를 적용하려면 DB와 Redis만 컨테이너에서 띄우고 API를 호스트에서 실행할 수 있습니다. 기본 로컬 Compose의 API 서비스는 자체 `environment` 항목에서 지정한 변수만 컨테이너로 전달합니다.
+
+```bash
+docker compose up -d --wait postgres redis
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e '.[dev]'
-```
-
-Windows PowerShell에서는 다음 명령으로 가상환경을 활성화합니다.
-
-```powershell
-.venv\Scripts\Activate.ps1
-```
-
-### 3. 환경변수 설정
-
-```bash
-cp .env.example .env
-export DALM_JWT_SECRET='replace-with-at-least-32-random-characters'
-```
-
-| 환경변수 | 기본값 | 설명 |
-|---|---:|---|
-| `DALM_JWT_SECRET` | 없음 | JWT 서명 키, 최소 32자 필수 |
-| `DALM_DATABASE_URL` | 로컬 PostgreSQL | SQLAlchemy 비동기 연결 URL |
-| `DALM_REDIS_URL` | `redis://localhost:6380/0` | Redis 연결 URL |
-| `DALM_S3_BUCKET` | 없음 | 운영 사진을 저장할 비공개 S3 버킷 이름 |
-| `DALM_INTERNAL_API_KEY` | 없음 | AI 검증 결과 콜백 인증에 사용하는 내부 API 키 |
-| `DALM_VALIDATION_MAX_ATTEMPTS` | `3` | 사진 검증 작업 최대 실행 횟수 |
-| `DALM_VALIDATION_RETRY_BASE_SECONDS` | `30` | 사진 검증 지수 백오프 기준 시간(초) |
-| `DALM_VALIDATION_LEASE_SECONDS` | `300` | 실행 중 작업을 회수하는 제한 시간(초) |
-| `DALM_PHOTO_MAX_BYTES` | `31457280` | 업로드할 수 있는 사진의 최대 크기(바이트) |
-| `DALM_PHOTO_MIN_WIDTH` | `800` | 사진 최소 너비(px) |
-| `DALM_PHOTO_MIN_HEIGHT` | `1000` | 사진 최소 높이(px) |
-| `DALM_PHOTO_SIGNED_URL_TTL_SECONDS` | `900` | 사진 조회용 Signed URL 유효 시간(초) |
-| `DALM_KAKAO_USER_INFO_URL` | 카카오 사용자 정보 API | 카카오 Access Token 검증 URL |
-| `DALM_KAKAO_TIMEOUT_SECONDS` | `5` | 카카오 API 제한 시간(초) |
-| `DALM_APPLE_CLIENT_IDS` | 없음 | 허용할 Apple 앱 Bundle ID 또는 Service ID. 여러 값은 쉼표로 구분 |
-| `DALM_APPLE_JWKS_URL` | Apple 공개키 URL | Apple 공개키 조회 URL |
-| `DALM_APPLE_ISSUER` | `https://appleid.apple.com` | Apple identityToken 발급자 |
-| `DALM_APPLE_TIMEOUT_SECONDS` | `5` | Apple 공개키 API 제한 시간(초) |
-| `DALM_ACCESS_TOKEN_TTL_SECONDS` | `1800` | Access Token 유효 시간(초) |
-| `DALM_REFRESH_TOKEN_TTL_SECONDS` | `2592000` | Refresh Token 유효 시간(초) |
-
-운영 환경에서는 예시 값을 사용하지 말고 Secret Manager 등 안전한 저장소에서 무작위
-서명 키를 주입합니다. `.env` 파일은 Git에 커밋하지 않습니다.
-
-AWS 운영 사진은 비공개 S3에 저장하며 EC2 인스턴스 역할로 접근합니다. AWS 액세스 키를
-앱이나 환경 파일에 넣지 않습니다. 버킷의 공개 접근을 차단하고 짧게 유효한 presigned URL로
-사진을 조회합니다. 로컬 실행에서 사진 업로드를 사용하려면 별도로 저장소 접근을 설정합니다.
-검증 시간 초과·최종 실패는 각각 `VALIDATION_TIMEOUT`·`VALIDATION_FAILED` 코드로
-거절 사유를 반환하며, 기존 코드 누락 데이터는 조회 시 `VALIDATION_FAILED`로 보완합니다.
-AI 검증 결과 콜백을 사용하려면 `DALM_INTERNAL_API_KEY`를 별도 Secret Manager 시크릿으로
-주입하고 호출 측도 같은 값을 `X-DALM-Internal-Key` 헤더로 보내야 합니다.
-
-### 4. API 서버 실행
-
-```bash
+set -a
+source .env
+set +a
+alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-- API 서버: `http://localhost:8000`
-- 상태 확인: `http://localhost:8000/health`
+Windows PowerShell의 가상환경 활성화 명령은 `.venv\Scripts\Activate.ps1`입니다. 환경변수와 예시 값은 [.env.example](.env.example)을 참고합니다.
 
-## Docker Compose 실행
+| 환경변수 | 용도 |
+| --- | --- |
+| `DALM_DATABASE_URL`, `DALM_REDIS_URL` | 호스트 실행 시 DB·Redis 연결 주소 |
+| `DALM_APPLE_CLIENT_IDS` | Apple 로그인의 허용 Bundle ID·Service ID. 여러 값은 쉼표로 구분 |
+| `DALM_S3_BUCKET`, `AWS_DEFAULT_REGION` | 사진 저장소 버킷과 해당 리전 |
+| `DALM_INTERNAL_API_KEY` | API와 AI 워커가 공유하는 내부 인증 키 |
+| `DALM_MODERATION_API_KEY` | 내부 신고 검토 API 인증 키 |
+| `DALM_FCM_PROJECT_ID`, `DALM_FCM_CREDENTIALS_JSON` | FCM 발송 프로젝트와 인증 설정 |
 
-`.env.example`을 복사하고 JWT Secret을 변경한 뒤 전체 개발 환경을 실행합니다.
+업로드 기본 제한은 30 MiB 및 최소 800 × 1000 px이며 사진 조회용 presigned URL의 기본 유효 시간은 900초입니다. 실제 인증 정보가 담긴 `.env`는 Git에 커밋하지 않습니다.
 
-```bash
-cp .env.example .env
-docker compose up --build -d
-docker compose exec api alembic upgrade head
-```
+### 로컬 모의 워커
 
-```bash
-curl http://localhost:8000/health
-curl http://localhost:8000/ready
-```
-
-- FastAPI: `localhost:8000`
-- PostgreSQL: `localhost:5433`
-- Redis: `localhost:6380`
-
-호스트 포트는 `.env`의 `POSTGRES_PORT`와 `REDIS_PORT`로 변경할 수 있습니다.
-
-로그와 종료 명령은 다음과 같습니다.
+API와 사진 저장소 연결을 준비하고 API와 같은 `DALM_INTERNAL_API_KEY`를 워커 환경에 설정합니다. 검증 워커 결과는 `DALM_MOCK_VALIDATION_RESULT`의 `PASSED`, `REJECTED`, `ERROR`로 선택합니다.
 
 ```bash
-docker compose logs -f api
-docker compose down
+python -m scripts.run_photo_validation_worker --once
+python -m scripts.run_photo_embedding_worker --once
 ```
 
-데이터 볼륨까지 삭제하려면 `docker compose down -v`를 사용합니다. 이 명령은 로컬
-PostgreSQL과 Redis 데이터를 삭제하므로 필요한 데이터가 없는지 먼저 확인합니다.
+`--once`를 빼면 워커가 대기열을 계속 조회합니다.
 
-## 데이터베이스 마이그레이션
-
-```bash
-alembic upgrade head
-alembic revision --autogenerate -m "add users table"
-alembic downgrade -1
-```
-
-마이그레이션 파일은 `alembic/versions/`에 커밋하며, 모델 변경 PR에 함께 포함합니다.
-
-## 프론트엔드 연동
+## Flutter 연동
 
 Flutter의 `.env`에 `/v1`을 포함한 Base URL을 설정합니다.
 
 ```dotenv
-API_BASE_URL=http://localhost:8000/v1
+API_BASE_URL=https://dalm-api.duckdns.org/v1
 ```
 
-Android Emulator에서 호스트의 로컬 서버에 접근할 때는 환경에 따라
-`http://10.0.2.2:8000/v1`을 사용합니다. 실제 기기에서는 개발 PC의 LAN 주소와
-방화벽 설정을 확인해야 합니다.
+로컬에서는 `http://localhost:8000/v1`, Android Emulator에서는 `http://10.0.2.2:8000/v1`을 사용합니다. 실제 기기에서 개발 서버에 연결할 때는 개발 PC의 LAN 주소와 API 바인딩·방화벽 설정을 확인합니다.
 
-### 공통 응답
+- Apple 로그인은 `POST /v1/auth/apple`에 `{"identity_token":"<Apple identityToken>"}`을 보냅니다. 카카오·Apple 로그인 성공 시 신규 회원은 `201`, 기존 회원은 `200`과 DALM 토큰 쌍을 받습니다.
+- 보호 API에는 `Authorization: Bearer <access_token>`을 보냅니다. Access Token 만료 시 `POST /v1/auth/refresh`에 `{"refresh_token":"<refresh_token>"}`을 보내고 토큰 두 개를 모두 교체합니다. 여러 요청이 동시에 401을 받아도 재발급은 한 번만 진행합니다. 재발급이 401이면 저장한 토큰을 삭제합니다.
+- JSON 성공 응답은 `data`와 `error: null`을 반환합니다. 일반 API 오류는 `data: null`과 `error.code`, `error.message`, `error.request_id`를 반환합니다. `204 No Content` 응답에는 본문이 없습니다.
 
-성공 응답은 다음 형식을 사용합니다.
+## 개발 및 검증
 
-```json
-{
-  "data": {},
-  "error": null
-}
-```
-
-오류 응답은 Flutter의 `ApiErrorDto`가 읽을 수 있는 형식을 사용합니다.
-
-```json
-{
-  "data": null,
-  "error": {
-    "code": "AUTHENTICATION_FAILED",
-    "message": "인증 토큰이 유효하지 않거나 만료되었습니다.",
-    "request_id": "request-uuid"
-  }
-}
-```
-
-### Apple 로그인
-
-Flutter의 `sign_in_with_apple` 등으로 받은 `identityToken`을 그대로 전달합니다. 이메일과
-이름은 최초 승인 시에만 제공될 수 있으므로 로그인 요청의 사용자 식별값으로 사용하지
-않습니다.
-
-```http
-POST /v1/auth/apple
-Content-Type: application/json
-
-{"identity_token":"<Apple identityToken JWT>"}
-```
-
-서버는 Apple 공개키로 JWT 서명과 `iss`, `aud`, `exp`를 검증합니다. iOS Bundle ID와
-웹 Service ID를 쉼표로 구분해 `DALM_APPLE_CLIENT_IDS`에 설정할 수 있습니다.
-
-성공 응답과 상태 코드는 카카오 로그인과 같습니다. 신규 회원은 `201`, 기존 회원은
-`200`이며 응답의 DALM Access/Refresh Token을 이후 API 호출에 사용합니다.
-
-### 토큰 재발급
-
-`POST /v1/auth/refresh`는 Access Token 인증 없이 호출합니다.
-
-```json
-{
-  "refresh_token": "..."
-}
-```
-
-성공하면 두 토큰을 모두 새 값으로 교체합니다.
-
-```json
-{
-  "data": {
-    "access_token": "...",
-    "refresh_token": "...",
-    "token_type": "Bearer",
-    "expires_in": 1800
-  },
-  "error": null
-}
-```
-
-- 보호 API에는 `Authorization: Bearer <access_token>` 헤더를 전송합니다.
-- 로그인과 재발급 요청에는 기존 Access Token을 첨부하지 않습니다.
-- 재발급 요청 자체가 401이면 무한 재시도하지 않고 저장된 두 토큰을 삭제합니다.
-- 동시에 여러 요청이 401이어도 프론트는 재발급 요청을 한 번만 실행해야 합니다.
-
-### 홈 화면
-
-`GET /v1/home`은 Access Token이 필요한 보호 API입니다. 사진·매칭 기능이 아직
-구현되지 않은 현재 단계에서는 프론트가 홈 empty 상태를 연동할 수 있도록 다음
-응답을 반환합니다.
-
-```json
-{
-  "data": {
-    "date": "2026-09-01",
-    "state": "EMPTY",
-    "can_upload_today": true,
-    "today_photo": null,
-    "searching_photos": [],
-    "new_match": null
-  },
-  "error": null
-}
-```
-
-`state`는 Figma의 홈 화면 상태에 맞춰 `EMPTY`, `TODAY_AVAILABLE_WITH_HISTORY`,
-`TODAY_SEARCHING`, `PREVIOUS_MATCHED`, `TODAY_MATCHED`를 사용합니다. 사진·매칭
-기능이 추가되면 같은 계약의 나머지 필드에 실제 데이터를 채웁니다.
-
-## 브랜치 및 PR 전략
-
-DALM Backend는 `main`을 중심으로 한 Pull Request 흐름을 사용합니다. 이슈를 먼저
-만든 다음 최신 `main`에서 이슈 번호를 포함한 작업 브랜치를 생성합니다.
+| 경로 | 내용 |
+| --- | --- |
+| `app/` | FastAPI 라우트, 요청·응답 모델, 저장소, 인증, 매칭, 푸시 |
+| `alembic/versions/` | PostgreSQL 스키마 변경 |
+| `scripts/` | 로컬 워커와 사진 만료·정리 작업 |
+| `tests/` | API·인증·워커·유지보수 테스트 |
+| `deploy/aws/` | AWS 배포 구성과 이관 기록 |
+| `.github/workflows/ci.yml` | Ruff, 테스트, Alembic SQL·Compose 검증, 컨테이너 빌드 |
 
 ```bash
-git switch main
-git pull --ff-only origin main
-git switch -c feature/12-kakao-login
+ruff check app tests alembic scripts deploy/aws
+DALM_JWT_SECRET=local-test-secret-at-least-32-characters pytest -q
+alembic upgrade head --sql > /tmp/dalm-migration.sql
 ```
 
-- `main`에 직접 푸시하지 않습니다.
-- 작업자는 `main` 대상 PR을 **Open** 상태로 생성합니다.
-- PR 생성자는 임의로 병합하지 않고 사용자의 담당자 assign을 기다립니다.
-- 담당자가 assign되면 검증 상태를 확인한 뒤 `main`에 **Squash and merge**합니다.
-- PR 본문에 `Closes #<이슈번호>`를 작성하고 병합 후 작업 브랜치를 삭제합니다.
-
-자세한 작업·검증·병합 절차는 [`CONTRIBUTING.md`](CONTRIBUTING.md)를 참고하세요.
-
-## 커밋 규칙
-
-| 타입 | 용도 |
-|---|---|
-| `feat` | 새로운 기능 |
-| `fix` | 버그 수정 |
-| `refactor` | 동작 변경 없는 구조 개선 |
-| `docs` | 문서 변경 |
-| `test` | 테스트 추가 또는 수정 |
-| `chore` | 빌드, 설정, 의존성 변경 |
-
-```text
-feat: 카카오 로그인 API 구현
-fix: Refresh Token 동시 재발급 방지
-docs: 인증 API 연동 방법 추가
-```
-
-## 기본 검증
-
-**모든 커밋 전에 `ruff check app tests alembic`를 최소 한 번 실행해야 합니다.**
-PR 생성 전에는 테스트와 Ruff 검사를 모두 통과시킵니다.
-
-```bash
-ruff check app tests alembic
-pytest -q
-```
-
-탐색 기간이 지난 사진은 운영 스케줄러에서 다음 일회성 작업을 주기적으로 실행해
-`SEARCHING`에서 `EXPIRED`로 변경합니다.
-
-```bash
-python -m scripts.expire_searching_photos
-```
-
-운영 CI/CD는 `DALM_MOCK_VALIDATION_ON_UPLOAD=true`로 업로드 요청 안에서 mock 검증을
-통과 처리합니다. 사진, PASSED 검증 기록, 임베딩 대기 작업, 검증 통과 알림을 하나의 DB
-트랜잭션으로 저장하며 등록 응답은 `SEARCHING`입니다. 기본값 false에서는 기존 비동기
-`VALIDATING` 계약을 사용합니다. API는 상시 Worker를 시작하지 않습니다.
-AWS 운영 비용은 EC2·EBS·S3 사용량에 따라 발생합니다.
-기존 `REJECTED` 사진은 자동 복구되지 않으므로 재등록해야 합니다.
-임베딩/매칭 Worker는 별도입니다.
-
-AI 모델이 준비되기 전에는 Mock 사진 검증 Worker로 비동기 계약을 검증할 수 있습니다.
-API 서버와 저장소를 실행한 뒤, `.env.example`의 Worker 환경변수를 설정하고 실행합니다.
-
-```bash
-# 대기 작업 한 건만 처리
-python -m scripts.run_photo_validation_worker --once
-
-# 대기열을 계속 폴링
-python -m scripts.run_photo_validation_worker
-```
-
-`DALM_MOCK_VALIDATION_RESULT`는 `PASSED`, `REJECTED`, `ERROR` 중 하나입니다. 실제 AI
-연동 시에는 `PhotoValidationProvider` 구현만 교체하며, 작업 선점·결과 반영·재시도 계약은
-그대로 유지합니다.
-
-검증을 통과한 사진은 별도 임베딩 작업으로 처리됩니다. Mock 임베딩 생성부터 7일 후보
-탐색과 자동 매칭까지 한 건만 실행하거나 계속 폴링할 수 있습니다.
-
-```bash
-python -m scripts.run_photo_embedding_worker --once
-python -m scripts.run_photo_embedding_worker
-```
-
-현재 인증 테스트는 다음 동작을 검증합니다.
-
-- 정상 Refresh Token으로 새 토큰 쌍 발급
-- 사용된 Refresh Token 재사용 차단
-- Access Token을 이용한 재발급 차단
-- 보호 API의 Bearer 인증
-- 동시 재발급 시 한 요청만 성공
-- DB·Redis readiness 성공 및 장애 시 503 응답
+스키마 변경은 모델 수정과 Alembic 마이그레이션을 함께 커밋합니다. 브랜치, PR 및 커밋 규칙은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고합니다.
 
 ## 문서
 
-- [OpenAPI 명세](docs/openapi/dalm-openapi.yaml)
-- [Swagger 실행 안내](docs/openapi/README.md)
+- [OpenAPI 계약](docs/openapi/dalm-openapi.yaml) · [Swagger 실행 안내](docs/openapi/README.md)
 - [서비스 구조 및 전체 워크플로우](docs/notion-dalm-spec-v2/01-서비스-구조-및-전체-워크플로우.md)
 - [DB 스키마 및 ERD](docs/notion-dalm-spec-v2/02-DB-스키마-및-ERD.md)
 - [API 및 파트 간 인터페이스](docs/notion-dalm-spec-v2/05-API-및-파트간-인터페이스.md)

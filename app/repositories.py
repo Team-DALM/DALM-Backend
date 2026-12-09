@@ -29,6 +29,7 @@ from app.models import (
     UserTerm,
 )
 from app.notifications import TEMPLATES
+from app.postcard_content import validate_postcard_content
 
 
 def approximate_distance_km(
@@ -732,6 +733,7 @@ class PostcardRepository:
             ).scalar_one_or_none()
             if existing_id is not None:
                 return await self.get(user_id, existing_id)
+        validate_postcard_content(content)
         participants = list(
             (
                 await self._session.execute(

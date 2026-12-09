@@ -48,3 +48,14 @@ def test_every_public_schema_field_has_korean_description():
                 undocumented.append(f"{model_name}.{field_name}")
 
     assert undocumented == []
+
+
+
+def test_today_photo_openapi_documents_match_viewed_at():
+    document = app.openapi()
+    api_response = document["paths"]["/v1/photos/today"]["get"]["responses"]["200"]
+    media = api_response["content"]["application/json"]
+    assert media["example"]["data"]["photo"]["match_viewed_at"] == "2026-12-09T03:15:00Z"
+    field = document["components"]["schemas"]["TodayPhotoWithMatchStatus"]["properties"]["match_viewed_at"]
+    assert {"type": "string", "format": "date-time"} in field["anyOf"]
+    assert {"type": "null"} in field["anyOf"]

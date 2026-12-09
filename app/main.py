@@ -1774,8 +1774,14 @@ def create_app(
         summary="엽서 발송",
         description=(
             "매칭된 상대에게 엽서를 발송합니다. 먼저 등록된 사진의 사용자가 시작하고, 이후 "
-            "서로 한 장씩 번갈아 답장합니다. Idempotency-Key로 같은 요청을 안전하게 재시도할 수 있습니다."
+            "서로 한 장씩 번갈아 답장합니다. Idempotency-Key로 같은 요청을 안전하게 재시도할 수 있습니다. "
+            "욕설·비속어가 포함된 새 엽서는 발송할 수 없습니다."
         ),
+        responses={
+            422: {
+                "description": "유효하지 않은 본문 또는 욕설·비속어(POSTCARD_PROFANITY_NOT_ALLOWED)"
+            }
+        },
     )
     async def send_postcard(
         match_id: UUID,

@@ -1,13 +1,18 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.dependencies import get_postcard_repository
 from app.main import create_app
-from app.repositories import PostcardRow
+from app.models import Notification, Postcard
+from app.repositories import PostcardRepository, PostcardRow
 from app.token_store import InMemoryRefreshTokenStore
 
 SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-postcard-tests")
@@ -133,6 +138,98 @@ def test_send_postcard_rejects_blank_content():
 
     assert response.status_code == 422
     assert repository.sent is None
+
+
+@pytest.mark.parametrize(
+    ("content", "code"),
+    [
+        ("씨발 다시 연락하지 마", "POSTCARD_PROFANITY_NOT_ALLOWED"),
+        ("씨\u200b발!", "POSTCARD_PROFANITY_NOT_ALLOWED"),
+        ("이 개*새*끼야", "POSTCARD_PROFANITY_NOT_ALLOWED"),
+        ("정말 시.발!", "POSTCARD_PROFANITY_NOT_ALLOWED"),
+        ("ㅅㅂ", "POSTCARD_PROFANITY_NOT_ALLOWED"),
+        ("ＦＵＣＫ you", "POSTCARD_PROFANITY_NOT_ALLOWED"),
+        ("\u200b\u200d", "INVALID_POSTCARD_CONTENT"),
+    ],
+)
+def test_send_postcard_filters_before_writing_or_notifying(content, code):
+    session = Mock()
+    session.execute = AsyncMock(side_effect=AssertionError("Blocked text reached the database"))
+    session.commit = AsyncMock()
+    client, headers, _ = make_client(PostcardRepository(session))
+
+    response = client.post(
+        f"/v1/matches/{uuid4()}/postcards", headers=headers, json={"content": content}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == code
+    session.execute.assert_not_awaited()
+    session.add.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "시발점에서 본 하늘이 정말 예뻤어요!",
+        "나는 당시 발자국을 따라 걸었어요.",
+        "2026-12-09 오후 3시 사진이에요.",
+        "카카오톡 앱에서 찍은 사진처럼 따뜻하네요.",
+        "전화 010-1234-5678, 카카오톡 ID: wave12",
+        "이메일은 user@example.com, 인스타는 @wave12",
+        "https://open.kakao.com/o/demo",
+        "A class assignment about the old town",
+        "  ＤＡＬＭ에서 본 구름 ☁️  ",
+    ],
+)
+def test_send_postcard_preserves_allowed_text(content):
+    match_id = uuid4()
+    session = Mock()
+    session.execute = AsyncMock(side_effect=[
+        Mock(all=Mock(return_value=[
+            (SimpleNamespace(user_id=USER_ID), None),
+            (SimpleNamespace(user_id=uuid4()), None),
+        ])),
+        Mock(first=Mock(return_value=None)),
+        Mock(scalar_one_or_none=Mock(return_value=None)),
+    ])
+    session.commit = AsyncMock()
+    repository = PostcardRepository(session)
+    repository.get = AsyncMock(return_value=row())
+    client, headers, _ = make_client(repository)
+
+    response = client.post(f"/v1/matches/{match_id}/postcards", headers=headers, json={"content": content})
+
+    assert response.status_code == 201
+    postcard, notification = [call.args[0] for call in session.add.call_args_list]
+    assert isinstance(postcard, Postcard)
+    assert postcard.content == content.strip()
+    assert isinstance(notification, Notification)
+    assert notification.type == "POSTCARD_RECEIVED"
+    session.commit.assert_awaited_once()
+
+
+def test_send_postcard_preserves_accepted_idempotent_replays():
+    session = Mock()
+    existing = replace(row(), content="기존에 발송한 엽서, 씨발")
+    session.execute = AsyncMock(return_value=Mock(scalar_one_or_none=Mock(return_value=existing.id)))
+    session.commit = AsyncMock()
+    repository = PostcardRepository(session)
+    repository.get = AsyncMock(return_value=existing)
+    client, headers, _ = make_client(repository)
+
+    response = client.post(
+        f"/v1/matches/{existing.match_id}/postcards",
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+        json={"content": existing.content},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["data"]["id"] == str(existing.id)
+    repository.get.assert_awaited_once_with(USER_ID, existing.id)
+    session.add.assert_not_called()
+    session.commit.assert_not_awaited()
 
 
 def test_list_postcards_uses_cursor_pagination():

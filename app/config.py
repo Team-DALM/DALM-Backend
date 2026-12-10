@@ -32,6 +32,7 @@ class Settings:
     validation_max_attempts: int = 3
     validation_retry_base_seconds: int = 30
     validation_lease_seconds: int = 300
+    enforce_ip_rate_limits: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -81,4 +82,5 @@ class Settings:
                 os.getenv("DALM_VALIDATION_RETRY_BASE_SECONDS", "30")
             ),
             validation_lease_seconds=int(os.getenv("DALM_VALIDATION_LEASE_SECONDS", "300")),
+            enforce_ip_rate_limits=os.getenv("DALM_ENFORCE_IP_RATE_LIMITS", "false").lower() == "true",
         )

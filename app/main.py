@@ -11,7 +11,18 @@ from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, File, Form, Header, Query, Response, UploadFile, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from redis.exceptions import RedisError
@@ -57,6 +68,7 @@ from app.photo_storage import (
 )
 from app.photo_upload import process_photo
 from app.push import push_credentials, run_push_delivery
+from app.rate_limits import IP_LIMITS, RateLimiter, client_ip_limit
 from app.repositories import (
     HomeRepository,
     MatchDetailRow,
@@ -167,10 +179,14 @@ def create_app(
     kakao_client: KakaoClient | None = None,
     apple_client: AppleClient | None = None,
     photo_storage: PhotoStorage | None = None,
+    rate_limiter: RateLimiter | None = None,
 ) -> FastAPI:
     resolved_settings = settings or Settings.from_env()
     resolved_database = database or Database(resolved_settings.database_url)
     resolved_cache = cache or Cache(resolved_settings.redis_url)
+    limiter = rate_limiter
+    if limiter is None and isinstance(resolved_cache, Cache):
+        limiter = RateLimiter(resolved_cache.client)
     if refresh_store is not None:
         resolved_refresh_store = refresh_store
     elif cache is not None:
@@ -241,6 +257,26 @@ def create_app(
     app.add_exception_handler(RedisError, infrastructure_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(SQLAlchemyError, infrastructure_error_handler)  # type: ignore[arg-type]
 
+    async def limit_account(scope: str, subject: str, limit: int) -> None:
+        if limiter is not None:
+            await limiter.check(f"account:{scope}", subject, limit=limit)
+
+    @app.middleware("http")
+    async def limit_public_writes(request: Request, call_next):
+        rule = IP_LIMITS.get(request.url.path.rstrip("/")) if request.method == "POST" else None
+        if limiter is not None and rule is not None:
+            scope, limit = rule
+            # Uvicorn only honors forwarded addresses from configured trusted proxies.
+            host = request.client.host if request.client else None
+            bucket, identity, quota = client_ip_limit(host, scope, limit)
+            try:
+                await limiter.check(bucket, identity, limit=quota)
+            except ApiError as exc:
+                return await api_error_handler(request, exc)
+            except RedisError as exc:
+                return await infrastructure_error_handler(request, exc)
+        return await call_next(request)
+
     def verify_internal_key(internal_key: str | None) -> None:
         expected_key = resolved_settings.internal_api_key
         if expected_key is None:
@@ -284,6 +320,11 @@ def create_app(
             },
         )
 
+    rate_limit_response = {
+        "description": "요청 빈도 제한 초과. Retry-After 헤더에 재시도까지 남은 초를 반환합니다.",
+        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
+    }
+
     @app.post(
         "/v1/auth/kakao",
         response_model=ApiResponse[AuthData],
@@ -293,6 +334,7 @@ def create_app(
             "Flutter에서 발급받은 카카오 Access Token으로 로그인합니다. "
             "처음 로그인한 사용자는 회원 정보를 생성하며 HTTP 201을 반환합니다."
         ),
+        responses={429: rate_limit_response},
     )
     async def login_with_kakao(
         request: KakaoLoginRequest,
@@ -312,6 +354,7 @@ def create_app(
             "Apple에서 발급받은 Identity Token으로 로그인합니다. "
             "처음 로그인한 사용자는 회원 정보를 생성하며 HTTP 201을 반환합니다."
         ),
+        responses={429: rate_limit_response},
     )
     async def login_with_apple(
         request: AppleLoginRequest,
@@ -328,11 +371,15 @@ def create_app(
         tags=["Auth"],
         summary="서비스 토큰 재발급",
         description="Refresh Token을 검증하고 새로운 Access Token과 Refresh Token을 발급합니다.",
+        responses={429: rate_limit_response},
     )
     async def refresh_token(
         request: RefreshTokenRequest,
         service: Annotated[TokenService, Depends(get_token_service)],
     ) -> ApiResponse[TokenPair]:
+        if limiter is not None:
+            claims = service.decode(request.refresh_token, "refresh")
+            await limit_account("refresh", claims.subject, 30)
         return ApiResponse(data=await service.rotate(request.refresh_token))
 
     @app.post(
@@ -627,6 +674,7 @@ def create_app(
         tags=["Photos"],
         summary="오늘 사진 등록",
         responses={
+            429: rate_limit_response,
             409: {"description": "온보딩 미완료, 오늘 사진 존재, 중복 사진 또는 등록 충돌"},
             413: {"description": "사진 파일 크기 제한 초과 (IMAGE_TOO_LARGE)"},
         },
@@ -651,6 +699,7 @@ def create_app(
             raise ApiError(422, "INCOMPLETE_LOCATION", "위도와 경도를 함께 전달해주세요.")
         photo_id = uuid4()
         user_id = authenticated_user_id(claims)
+        await limit_account("photo", str(user_id), 6)
         raw = await image.read(resolved_settings.photo_max_bytes + 1)
         await image.close()
         processed = process_photo(
@@ -1429,14 +1478,17 @@ def create_app(
             "사진·엽서·사용자를 신고합니다. 사용자 신고 시 해당 사용자를 함께 차단하며, "
             "사진 신고 시 관련 매칭을, 받은 엽서를 신고하면 해당 엽서를 내 목록에서 숨깁니다."
         ),
+        responses={429: rate_limit_response},
     )
     async def create_report(
         request: CreateReportRequest,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
         repository: Annotated[ReportRepository, Depends(get_report_repository)],
     ) -> ApiResponse[ReportData]:
+        user_id = authenticated_user_id(claims)
+        await limit_account("report", str(user_id), 12)
         report = await repository.create(
-            reporter_id=authenticated_user_id(claims),
+            reporter_id=user_id,
             target_type=request.target_type,
             target_id=request.target_id,
             reason_code=request.reason_code,

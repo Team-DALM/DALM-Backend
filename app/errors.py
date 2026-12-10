@@ -9,10 +9,13 @@ logger = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self, status_code: int, code: str, message: str, *, headers: dict[str, str] | None = None
+    ) -> None:
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
 
 
 def _error_response(
@@ -21,6 +24,7 @@ def _error_response(
     status_code: int,
     code: str,
     message: str,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     request_id = request.headers.get("X-Request-ID") or str(uuid4())
     if request.method == "POST" and request.url.path == "/v1/photos":
@@ -40,7 +44,7 @@ def _error_response(
                 "request_id": request_id,
             },
         },
-        headers={"X-Request-ID": request_id},
+        headers={**(headers or {}), "X-Request-ID": request_id},
     )
 
 
@@ -50,6 +54,7 @@ async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
         status_code=exc.status_code,
         code=exc.code,
         message=exc.message,
+        headers=exc.headers,
     )
 
 

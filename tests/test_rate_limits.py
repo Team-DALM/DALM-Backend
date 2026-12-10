@@ -25,7 +25,10 @@ class FakeRedis:
     def register_script(self, _script):
         async def increment(*, keys, args):
             (key,) = keys
-            limit, window = args
+            limit, window, mode = args
+            if self.counts[key] == limit and mode == "observe":
+                self.counts[key] += 1
+                return -1
             if self.counts[key] >= limit:
                 return window
             self.counts[key] += 1
@@ -34,10 +37,13 @@ class FakeRedis:
         return increment
 
 
-def make_app():
+def make_app(*, enforce_ip_rate_limits=False):
     dependency = FakeDependency()
     app = create_app(
-        Settings(jwt_secret="test-secret-that-is-long-enough-for-rate-limits"),
+        Settings(
+            jwt_secret="test-secret-that-is-long-enough-for-rate-limits",
+            enforce_ip_rate_limits=enforce_ip_rate_limits,
+        ),
         database=dependency,
         cache=dependency,
         rate_limiter=RateLimiter(FakeRedis()),
@@ -47,7 +53,7 @@ def make_app():
 
 
 def test_login_ip_limit_shares_providers_and_ignores_untrusted_header():
-    app = make_app()
+    app = make_app(enforce_ip_rate_limits=True)
     with TestClient(app, client=("8.8.8.8", 50000)) as client:
         for provider in ("apple", "kakao") * 15:
             assert client.post(f"/v1/auth/{provider}", json={}).status_code == 422
@@ -65,6 +71,15 @@ def test_login_ip_limit_shares_providers_and_ignores_untrusted_header():
 
 def test_unresolved_proxy_uses_a_separate_aggregate_bucket():
     assert client_ip_limit("172.18.0.1", "login", 30) == ("proxy:login", "unresolved", 600)
+
+
+
+def test_default_observes_shared_login_ip_without_blocking(caplog):
+    with TestClient(make_app(), client=("8.8.8.8", 50000)) as client:
+        for _ in range(40):
+            assert client.post("/v1/auth/apple", json={}).status_code == 422
+    assert caplog.messages.count("Observed rate limit exceeded for ip:login (limit=30, window=60s)") == 1
+
 
 def test_refresh_limit_is_independent_per_authenticated_account():
     app = make_app()

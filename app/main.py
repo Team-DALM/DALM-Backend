@@ -270,11 +270,14 @@ def create_app(
             host = request.client.host if request.client else None
             bucket, identity, quota = client_ip_limit(host, scope, limit)
             try:
-                await limiter.check(bucket, identity, limit=quota)
+                await limiter.check(
+                    bucket, identity, limit=quota, enforce=resolved_settings.enforce_ip_rate_limits
+                )
             except ApiError as exc:
                 return await api_error_handler(request, exc)
             except RedisError as exc:
-                return await infrastructure_error_handler(request, exc)
+                if resolved_settings.enforce_ip_rate_limits:
+                    return await infrastructure_error_handler(request, exc)
         return await call_next(request)
 
     def verify_internal_key(internal_key: str | None) -> None:

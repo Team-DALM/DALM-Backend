@@ -949,7 +949,11 @@ def create_app(
         signed_url = await storage.signed_url(
             photo.storage_key, resolved_settings.photo_signed_url_ttl_seconds
         )
-        return RedirectResponse(signed_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+        return RedirectResponse(
+            signed_url,
+            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get(
         "/v1/photos/today",

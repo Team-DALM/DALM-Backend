@@ -1119,21 +1119,26 @@ class HomeRepository:
         ).scalar_one_or_none()
         if owned is not None:
             return True
-        target_participant = aliased(MatchParticipant)
-        viewer_participant = aliased(MatchParticipant)
+        viewer = MatchParticipant
+        partner = MatchParticipant.__table__.alias("partner")
+        partner_photo = Photo.__table__.alias("partner_photo")
         shared_match = (
             await self._session.execute(
-                select(target_participant.match_id)
+                select(viewer.match_id)
+                .join(Photo, Photo.id == viewer.photo_id)
                 .join(
-                    viewer_participant,
-                    viewer_participant.match_id == target_participant.match_id,
+                    partner,
+                    and_(partner.c.match_id == viewer.match_id, partner.c.user_id != user_id),
                 )
+                .join(partner_photo, partner_photo.c.id == partner.c.photo_id)
                 .where(
-                    target_participant.photo_id == photo_id,
-                    viewer_participant.user_id == user_id,
+                    viewer.user_id == user_id,
+                    partner.c.photo_id == photo_id,
+                    *self._visible_match_filters(user_id, partner, partner_photo),
                 )
+                .limit(1)
             )
-        ).first()
+        ).scalar_one_or_none()
         return shared_match is not None
 
     async def delete_photo(self, user_id: UUID, photo_id: UUID) -> None:

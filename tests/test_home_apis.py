@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.config import Settings
-from app.dependencies import get_home_repository
+from app.dependencies import get_home_repository, get_photo_storage
 from app.main import create_app
 from app.models import Block, Match, MatchParticipant, Photo, Report
 from app.repositories import (
@@ -246,6 +246,7 @@ def today_match():
             {
                 "id": id_, "user_id": user_id, "status": "MATCHED",
                 "image_url": f"https://example.com/{id_}.jpg", "registered_date": today,
+                "storage_key": f"photos/{id_}.webp",
             }
             for id_, user_id in [(photo_id, USER_ID), (partner_photo_id, partner_id)]
         ])
@@ -255,16 +256,22 @@ def today_match():
             {"match_id": match_id, "user_id": partner_id, "photo_id": partner_photo_id},
         ])
 
-    class AsyncTestSession(Session):
+    class AsyncTestSession:
+        def __init__(self, session):
+            self.session = session
+
+        async def get(self, *args, **kwargs):
+            return self.session.get(*args, **kwargs)
+
         async def execute(self, *args, **kwargs):
-            return super().execute(*args, **kwargs)
+            return self.session.execute(*args, **kwargs)
 
         async def commit(self):
-            super().commit()
+            self.session.commit()
 
     def repository_for_request():
-        with AsyncTestSession(engine) as session:
-            yield HomeRepository(session)
+        with Session(engine) as session:
+            yield HomeRepository(AsyncTestSession(session))
 
     client, token = make_client(None)
     client.app.dependency_overrides[get_home_repository] = repository_for_request
@@ -298,8 +305,22 @@ def test_today_match_viewed_at_persists_per_participant(today_match):
 @pytest.mark.parametrize("restriction", [
     "hidden", "blocked_by_me", "blocked_by_partner", "reported_photo", "reported_user", "deleted",
 ])
-def test_today_match_does_not_expose_restricted_partner_photo(today_match, restriction):
-    client, token, _, engine, match_id, partner_id, partner_photo_id = today_match
+def test_match_restriction_hides_partner_photo_and_blocks_url_reissue(today_match, restriction):
+    client, token, partner_token, engine, match_id, partner_id, partner_photo_id = today_match
+    issued_keys = []
+
+    class RecordingStorage:
+        async def signed_url(self, key, expires_in):
+            issued_keys.append(key)
+            return "https://example.com/signed"
+
+    client.app.dependency_overrides[get_photo_storage] = RecordingStorage
+    path = f"/v1/photos/{partner_photo_id}/image"
+    original = client.get(path, headers=auth(token), follow_redirects=False)
+    assert original.status_code == 307
+    assert original.headers["location"] == "https://example.com/signed"
+    assert original.headers["cache-control"] == "no-store"
+    assert issued_keys == [f"photos/{partner_photo_id}.webp"]
     assert client.patch(f"/v1/matches/{match_id}/viewed", headers=auth(token)).status_code == 200
     with engine.begin() as connection:
         if restriction == "hidden":
@@ -330,6 +351,15 @@ def test_today_match_does_not_expose_restricted_partner_photo(today_match, restr
     result = client.get("/v1/photos/today", headers=auth(token)).json()["data"]["photo"]
     assert result["partner_image_url"] is None
     assert result["match_viewed_at"] is None
+
+    reissue = client.get(path, headers=auth(token), follow_redirects=False)
+    assert reissue.status_code == (404 if restriction == "deleted" else 403)
+    assert "location" not in reissue.headers
+    assert issued_keys == [f"photos/{partner_photo_id}.webp"]
+
+    if restriction != "deleted":
+        owned = client.get(path, headers=auth(partner_token), follow_redirects=False)
+        assert owned.status_code == 307
 
 
 def test_get_photo_checks_owner_and_returns_detail() -> None:

@@ -1,6 +1,6 @@
-# EC2 PostgreSQL 전체 이관
+# EC2 PostgreSQL 구성과 이관
 
-기존 운영 DB의 PostgreSQL 18과 pgvector를 지원하는 별도 Compose 프로젝트입니다.
+PostgreSQL 18과 pgvector를 사용하는 `dalm-db` Compose 프로젝트입니다.
 API 배포와 독립적으로 실행하며 DB 포트를 호스트나 인터넷에 공개하지 않습니다.
 기존 앱 네트워크에서만 `postgres:5432`로 연결합니다.
 
@@ -14,6 +14,8 @@ API 배포와 독립적으로 실행하며 DB 포트를 호스트나 인터넷�
   `/var/lib/postgresql`에 마운트합니다. `down -v`는 사용하지 않습니다.
 - 앱 전용 `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE` 역할을 별도로 생성합니다.
   앱에 관리자 자격 증명을 제공하지 않습니다.
+
+아래 복원·전환 절차는 기존 PostgreSQL을 새 EC2로 옮길 때 사용합니다. 일상 배포와 롤백은 [시드니 운영 가이드](../README.md)를 참고합니다.
 
 ## 복사와 검증
 
@@ -45,7 +47,7 @@ API 배포와 독립적으로 실행하며 DB 포트를 호스트나 인터넷�
   예: `postgresql+asyncpg://dalm:PASSWORD@postgres:5432/NEW_DATABASE?ssl=disable`.
   PostgreSQL은 포트를 공개하지 않고 같은 호스트의 Docker 네트워크에서만 접근합니다.
 - 앱을 재생성해 `/ready`, 인증되지 않은 API의 401 응답, 기존 데이터 읽기를 확인합니다.
-- 자동 배포를 다시 시작하고 외부 백업 및 복원 점검을 운영 일정에 포함합니다.
+- 서비스 검증을 마친 뒤 자동 배포를 재개합니다.
 
 실패 시 원본 DB 설정과 앱 환경 파일을 복구합니다. 새 DB에 사용자 쓰기가 발생한 뒤에는
 원본으로 바로 되돌리지 말고 변경 데이터를 먼저 보존·동기화합니다. 원본 DB와 백업은

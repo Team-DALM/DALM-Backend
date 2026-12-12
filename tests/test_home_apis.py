@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app.config import Settings
 from app.dependencies import get_home_repository, get_photo_storage
 from app.main import create_app
-from app.models import Block, Match, MatchParticipant, Photo, Report
+from app.models import Block, Match, MatchParticipant, Photo, Postcard, Report
 from app.repositories import (
     HomeRepository,
     MatchCardRow,
@@ -104,6 +104,7 @@ class FakeHomeRepository:
 
     async def count_moment_list(self, user_id, **kwargs):
         assert user_id == USER_ID
+        self.total_count_args = kwargs
         return 5
 
     async def count_moments(self, user_id, **kwargs):
@@ -237,7 +238,7 @@ def today_match():
     engine.dialect.type_compiler_instance.visit_JSONB = (
         engine.dialect.type_compiler_instance.visit_JSON
     )
-    tables = [Photo, Match, MatchParticipant, Block, Report]
+    tables = [Photo, Match, MatchParticipant, Block, Report, Postcard]
     Photo.metadata.create_all(engine, tables=[model.__table__ for model in tables])
     partner_id, photo_id, partner_photo_id, match_id = (uuid4() for _ in range(4))
     today = datetime.now(ZoneInfo("Asia/Seoul")).date()
@@ -422,6 +423,9 @@ def test_searching_moments_exclude_today_and_paginate() -> None:
     assert data["expired_count"] == 3
     assert repository.list_args["exclude_today"] is True
     assert repository.list_args["size"] == 2
+    assert repository.list_args["month"] is None
+    assert repository.count_args["month"] is None
+    assert repository.total_count_args["month"] is None
 
 
 def test_matched_moments_include_match_and_postcard_state() -> None:
@@ -636,6 +640,66 @@ def test_current_month_applies_to_moment_list_and_counts() -> None:
     assert repository.list_args["month"] == datetime.now(ZoneInfo("Asia/Seoul")).date().replace(
         day=1
     )
+
+
+@pytest.mark.parametrize("photo_status", ["SEARCHING", "MATCHED", "EXPIRED"])
+def test_explicit_moment_month_applies_to_status_pages_and_counts(photo_status) -> None:
+    repository = FakeHomeRepository()
+    first, second = [photo(status=photo_status) for _ in range(2)]
+    repository.searching_photos = [first, second]
+    client, token = make_client(repository)
+    params = {"month": "2026-11", "status": photo_status, "size": 1}
+
+    response = client.get("/v1/moments", headers=auth(token), params=params)
+    assert response.status_code == 200
+    cursor = response.json()["data"]["next_cursor"]
+    assert cursor is not None
+
+    repository.searching_photos = [second]
+    response = client.get("/v1/moments", headers=auth(token), params={**params, "cursor": cursor})
+    assert response.status_code == 200
+    assert response.json()["data"]["items"][0]["photo_id"] == str(second.id)
+    assert repository.list_args["cursor"] == (first.registered_at, first.id)
+    assert repository.list_args["status"] == repository.total_count_args["status"] == photo_status
+    assert repository.list_args["month"] == date(2026, 11, 1)
+    assert repository.count_args["month"] == repository.list_args["month"]
+    assert repository.total_count_args["month"] == repository.list_args["month"]
+
+
+def test_moment_month_uses_seoul_registration_date(today_match) -> None:
+    client, token, _, engine, _, _, _ = today_match
+    seoul = ZoneInfo("Asia/Seoul")
+    before, first, last, after = [uuid4() for _ in range(4)]
+    rows = [
+        (before, datetime(2020, 10, 31, 14, 59, tzinfo=UTC)),
+        (first, datetime(2020, 10, 31, 15, 0, tzinfo=UTC)),
+        (last, datetime(2020, 11, 30, 14, 59, tzinfo=UTC)),
+        (after, datetime(2020, 11, 30, 15, 0, tzinfo=UTC)),
+    ]
+    with engine.begin() as connection:
+        connection.execute(insert(Photo), [
+            {
+                "id": photo_id, "user_id": USER_ID, "status": "EXPIRED",
+                "image_url": f"https://example.com/{photo_id}.jpg",
+                "storage_key": f"photos/{photo_id}.webp",
+                "registered_date": registered_at.astimezone(seoul).date(),
+                "registered_at": registered_at,
+            }
+            for photo_id, registered_at in rows
+        ])
+
+    response = client.get("/v1/moments?month=2020-11&status=EXPIRED", headers=auth(token))
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert [item["photo_id"] for item in data["items"]] == [str(last), str(first)]
+    assert data["total_count"] == data["expired_count"] == 2
+
+
+@pytest.mark.parametrize("month", ["", "2026-1", "2026-00", "2026-13", "0000-11", "2026-11-01"])
+def test_moments_reject_invalid_month(month) -> None:
+    client, token = make_client(FakeHomeRepository())
+
+    assert client.get("/v1/moments", headers=auth(token), params={"month": month}).status_code == 422
 
 
 def test_match_rating_can_be_updated_only_for_a_participating_match() -> None:

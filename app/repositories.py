@@ -1,3 +1,4 @@
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from math import asin, cos, radians, sin, sqrt
@@ -1277,11 +1278,8 @@ class HomeRepository:
     def _filter_moment_month(query, month: date | None):
         if month is None:
             return query
-        next_month = (
-            date(month.year + 1, 1, 1) if month.month == 12
-            else date(month.year, month.month + 1, 1)
-        )
-        return query.where(Photo.registered_date >= month, Photo.registered_date < next_month)
+        month_end = month.replace(day=monthrange(month.year, month.month)[1])
+        return query.where(Photo.registered_date.between(month, month_end))
 
     async def list_monthly_photo_features(
         self, user_id: UUID, month: date

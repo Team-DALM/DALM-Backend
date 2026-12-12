@@ -1187,8 +1187,8 @@ def create_app(
         summary="상태별 순간 목록 조회",
         description=(
             "로그인 사용자의 순간을 전체·매칭 중·매칭 완료·만료·숨김 상태로 필터링하여 "
-            "커서 기반 페이지네이션으로 조회합니다. month=current를 지정하면 한국 시간 기준 "
-            "이번 달 등록 사진과 상태별 집계만 반환합니다."
+            "커서 기반 페이지네이션으로 조회합니다. month에 current 또는 YYYY-MM을 지정하면 "
+            "한국 시간 기준 해당 월 등록 사진과 상태별 집계를 반환합니다. 생략하면 전체 기간을 조회합니다."
         ),
     )
     async def list_moments(
@@ -1202,12 +1202,23 @@ def create_app(
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
         month: Annotated[
-            Literal["current"] | None, Query(description="이번 달만 조회하려면 current")
+            str | None,
+            Query(
+                pattern=r"^(current|[0-9]{4}-(0[1-9]|1[0-2]))$",
+                description="조회 월 (current 또는 YYYY-MM). 생략하면 전체 기간",
+            ),
         ] = None,
     ) -> ApiResponse[MomentListData]:
         user_id = authenticated_user_id(claims)
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
-        month_start = today.replace(day=1) if month == "current" else None
+        month_start = None
+        if month == "current":
+            month_start = today.replace(day=1)
+        elif month is not None:
+            try:
+                month_start = date.fromisoformat(f"{month}-01")
+            except ValueError as exc:
+                raise ApiError(422, "INVALID_MONTH", "유효한 조회 월을 입력해주세요.") from exc
         photos = await repository.list_moments(
             user_id,
             status=photo_status,

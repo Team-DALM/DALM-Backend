@@ -598,10 +598,17 @@ class NotificationData(BaseModel):
     created_at: datetime = Field(description="알림 생성 시각")
 
 
+class NotificationListItemData(NotificationData):
+    """목록에 표시할 알림과 장면 사진."""
+
+    my_image_url: str | None = Field(description="내 장면 사진 URL. 없으면 null")
+    partner_image_url: str | None = Field(description="상대 장면 사진 URL. 없으면 null")
+
+
 class NotificationListData(BaseModel):
     """알림 목록 조회 결과."""
 
-    items: list[NotificationData] = Field(description="현재 페이지의 알림 목록")
+    items: list[NotificationListItemData] = Field(description="현재 페이지의 알림 목록")
     unread_count: int = Field(ge=0, description="전체 읽지 않은 알림 개수")
     next_cursor: str | None = Field(description="다음 페이지 조회용 커서. 없으면 null")
     has_next: bool = Field(description="다음 페이지 존재 여부")

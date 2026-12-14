@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -13,7 +13,7 @@ from app.config import Settings
 from app.dependencies import get_notification_repository
 from app.errors import ApiError
 from app.main import create_app
-from app.models import Notification
+from app.models import Block, MatchParticipant, Notification, Photo, Postcard, Report
 from app.repositories import NotificationRepository
 from app.token_store import InMemoryRefreshTokenStore
 
@@ -43,7 +43,9 @@ class FakeNotificationRepository:
 
     async def list(self, user_id, **kwargs):
         assert user_id == USER_ID
-        return self.items, sum(item.read_at is None for item in self.items)
+        return [(item, None, None) for item in self.items], sum(
+            item.read_at is None for item in self.items
+        )
 
     async def mark_read(self, user_id, notification_id):
         self.marked = notification_id
@@ -120,7 +122,7 @@ def test_delete_is_scoped_to_owner_and_excludes_unread_notification():
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
-    Notification.__table__.create(engine)
+    create_notification_tables(engine)
     with Session(engine) as session:
         target_id, other_id = uuid4(), uuid4()
         session.add_all(
@@ -158,4 +160,70 @@ def test_delete_is_scoped_to_owner_and_excludes_unread_notification():
             assert data["unread_count"] == 0
 
         assert client.patch(f"{path}/read", headers=headers).status_code == 404
+    engine.dispose()
+
+
+def create_notification_tables(engine):
+    for model in (Notification, Photo, MatchParticipant, Postcard, Block, Report):
+        model.__table__.create(engine)
+
+
+def test_notification_list_resolves_scene_images_by_event():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    create_notification_tables(engine)
+    partner_id, my_photo_id, partner_photo_id, match_id, postcard_id = (
+        uuid4() for _ in range(5)
+    )
+    my_url = "https://example.com/mine.jpg"
+    partner_url = "https://example.com/partner.jpg"
+    events = [
+        ("MATCHED", "MATCH", match_id, my_url, partner_url),
+        ("POSTCARD_RECEIVED", "POSTCARD", postcard_id, my_url, partner_url),
+        ("VALIDATION_PASSED", "PHOTO", my_photo_id, my_url, None),
+        ("SEARCH_EXPIRED", "PHOTO", my_photo_id, my_url, None),
+        ("SYSTEM", "PHOTO", my_photo_id, None, None),
+        ("PHOTO_REJECTED", "PHOTO", my_photo_id, None, None),
+        ("SEARCH_EXPIRED", "PHOTO", partner_photo_id, None, None),
+        ("MATCHED", "MATCH", uuid4(), None, None),
+    ]
+    with Session(engine) as session:
+        session.add_all([
+            Photo(id=my_photo_id, user_id=USER_ID, image_url=my_url,
+                  status="MATCHED", registered_date=date.today()),
+            Photo(id=partner_photo_id, user_id=partner_id, image_url=partner_url,
+                  status="MATCHED", registered_date=date.today()),
+            MatchParticipant(match_id=match_id, user_id=USER_ID, photo_id=my_photo_id),
+            MatchParticipant(match_id=match_id, user_id=partner_id, photo_id=partner_photo_id),
+            Postcard(id=postcard_id, match_id=match_id, sender_id=partner_id,
+                     receiver_id=USER_ID, content="엽서"),
+        ])
+        expected = {}
+        for event, target_type, target_id, own, partner in events:
+            item_id = uuid4()
+            expected[str(item_id)] = (own, partner)
+            session.add(Notification(
+                id=item_id, user_id=USER_ID, type=event, target_type=target_type,
+                target_id=target_id, title="알림", message="본문",
+            ))
+        session.commit()
+        repository = NotificationRepository(SimpleNamespace(
+            execute=AsyncMock(side_effect=session.execute),
+        ))
+        client, headers, _ = make_client(repository)
+
+        def scene_images():
+            response = client.get("/v1/notifications", headers=headers)
+            assert response.status_code == 200
+            return {
+                item["id"]: (item["my_image_url"], item["partner_image_url"])
+                for item in response.json()["data"]["items"]
+            }
+
+        assert scene_images() == expected
+
+        session.add(Block(blocker_id=partner_id, blocked_id=USER_ID))
+        session.commit()
+        assert scene_images() == {item_id: (own, None) for item_id, (own, _) in expected.items()}
     engine.dispose()

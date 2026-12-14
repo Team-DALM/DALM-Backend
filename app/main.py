@@ -111,6 +111,7 @@ from app.schemas import (
     MonthlyMomentSummaryData,
     NotificationData,
     NotificationListData,
+    NotificationListItemData,
     NotificationSettingsData,
     PeakRegistrationTimeRange,
     PhotoAnalysisProgress,
@@ -1770,10 +1771,20 @@ def create_app(
         )
         has_next = len(items) > size
         page = items[:size]
-        next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if has_next and page else None
+        next_cursor = None
+        if has_next:
+            last_item, _, _ = page[-1]
+            next_cursor = encode_cursor(last_item.created_at, last_item.id)
         return ApiResponse(
             data=NotificationListData(
-                items=[notification_data(item) for item in page],
+                items=[
+                    NotificationListItemData(
+                        **notification_data(item).model_dump(),
+                        my_image_url=my_image_url,
+                        partner_image_url=partner_image_url,
+                    )
+                    for item, my_image_url, partner_image_url in page
+                ],
                 unread_count=unread_count,
                 next_cursor=next_cursor,
                 has_next=has_next,

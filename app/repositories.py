@@ -33,6 +33,43 @@ from app.notifications import TEMPLATES
 from app.postcard_content import validate_postcard_content
 
 
+def _visible_match_filters(user_id, partner, partner_photo):
+    return (
+        MatchParticipant.hidden_at.is_(None),
+        Photo.deleted_at.is_(None),
+        partner_photo.c.deleted_at.is_(None),
+        partner_photo.c.status != "DELETED",
+        ~exists(
+            select(Block.blocked_id).where(
+                or_(
+                    and_(
+                        Block.blocker_id == user_id,
+                        Block.blocked_id == partner.c.user_id,
+                    ),
+                    and_(
+                        Block.blocker_id == partner.c.user_id,
+                        Block.blocked_id == user_id,
+                    ),
+                )
+            )
+        ),
+        ~exists(
+            select(Report.id).where(
+                Report.reporter_id == user_id,
+                or_(
+                    and_(
+                        Report.target_type == "PHOTO",
+                        Report.target_id == partner.c.photo_id,
+                    ),
+                    and_(
+                        Report.target_type == "USER",
+                        Report.target_id == partner.c.user_id,
+                    ),
+                ),
+            )
+        ),
+    )
+
 def approximate_distance_km(
     first_latitude: int | None, first_longitude: int | None,
     second_latitude: int | None, second_longitude: int | None,
@@ -601,12 +638,68 @@ class NotificationRepository:
         unread_only: bool,
         size: int,
         cursor: tuple[datetime, UUID] | None,
-    ) -> tuple[list[Notification], int]:
+    ) -> tuple[list[tuple[Notification, str | None, str | None]], int]:
         filters = [Notification.user_id == user_id, Notification.deleted_at.is_(None)]
         if unread_only:
             filters.append(Notification.read_at.is_(None))
+        partner = MatchParticipant.__table__.alias("partner")
+        partner_photo = Photo.__table__.alias("partner_photo")
         query = (
-            select(Notification)
+            select(Notification, Photo.image_url, partner_photo.c.image_url)
+            .outerjoin(
+                Postcard,
+                and_(
+                    Notification.type == "POSTCARD_RECEIVED",
+                    Notification.target_type == "POSTCARD",
+                    Notification.target_id == Postcard.id,
+                    Postcard.receiver_id == user_id,
+                ),
+            )
+            .outerjoin(
+                MatchParticipant,
+                and_(
+                    MatchParticipant.user_id == user_id,
+                    or_(
+                        and_(
+                            Notification.type == "MATCHED",
+                            Notification.target_type == "MATCH",
+                            MatchParticipant.match_id == Notification.target_id,
+                        ),
+                        MatchParticipant.match_id == Postcard.match_id,
+                    ),
+                ),
+            )
+            .outerjoin(
+                Photo,
+                and_(
+                    Photo.user_id == user_id,
+                    Photo.deleted_at.is_(None),
+                    Photo.status != "DELETED",
+                    or_(
+                        Photo.id == MatchParticipant.photo_id,
+                        and_(
+                            Notification.type.in_(("VALIDATION_PASSED", "SEARCH_EXPIRED")),
+                            Notification.target_type == "PHOTO",
+                            Photo.id == Notification.target_id,
+                        ),
+                    ),
+                ),
+            )
+            .outerjoin(
+                partner,
+                and_(
+                    partner.c.match_id == MatchParticipant.match_id,
+                    partner.c.user_id != user_id,
+                    or_(Postcard.id.is_(None), partner.c.user_id == Postcard.sender_id),
+                ),
+            )
+            .outerjoin(
+                partner_photo,
+                and_(
+                    partner_photo.c.id == partner.c.photo_id,
+                    *_visible_match_filters(user_id, partner, partner_photo),
+                ),
+            )
             .where(*filters)
             .order_by(Notification.created_at.desc(), Notification.id.desc())
             .limit(size + 1)
@@ -617,7 +710,7 @@ class NotificationRepository:
                 (Notification.created_at < created_at)
                 | ((Notification.created_at == created_at) & (Notification.id < notification_id))
             )
-        items = list((await self._session.execute(query)).scalars().all())
+        items = [(item, mine, partner) for item, mine, partner in await self._session.execute(query)]
         unread_count = int(
             (
                 await self._session.execute(
@@ -1135,7 +1228,7 @@ class HomeRepository:
                 .where(
                     viewer.user_id == user_id,
                     partner.c.photo_id == photo_id,
-                    *self._visible_match_filters(user_id, partner, partner_photo),
+                    *_visible_match_filters(user_id, partner, partner_photo),
                 )
                 .limit(1)
             )
@@ -1168,44 +1261,6 @@ class HomeRepository:
         photo.rejection_message = None
         await self._session.commit()
 
-    @staticmethod
-    def _visible_match_filters(user_id, partner, partner_photo):
-        return (
-            MatchParticipant.hidden_at.is_(None),
-            Photo.deleted_at.is_(None),
-            partner_photo.c.deleted_at.is_(None),
-            partner_photo.c.status != "DELETED",
-            ~exists(
-                select(Block.blocked_id).where(
-                    or_(
-                        and_(
-                            Block.blocker_id == user_id,
-                            Block.blocked_id == partner.c.user_id,
-                        ),
-                        and_(
-                            Block.blocker_id == partner.c.user_id,
-                            Block.blocked_id == user_id,
-                        ),
-                    )
-                )
-            ),
-            ~exists(
-                select(Report.id).where(
-                    Report.reporter_id == user_id,
-                    or_(
-                        and_(
-                            Report.target_type == "PHOTO",
-                            Report.target_id == partner.c.photo_id,
-                        ),
-                        and_(
-                            Report.target_type == "USER",
-                            Report.target_id == partner.c.user_id,
-                        ),
-                    ),
-                )
-            ),
-        )
-
     async def get_match_card_for_photo(self, user_id: UUID, photo_id: UUID) -> MatchCardRow | None:
         mine = MatchParticipant
         partner = MatchParticipant.__table__.alias("partner")
@@ -1234,7 +1289,7 @@ class HomeRepository:
             .where(
                 mine.user_id == user_id,
                 mine.photo_id == photo_id,
-                *self._visible_match_filters(user_id, partner, partner_photo),
+                *_visible_match_filters(user_id, partner, partner_photo),
             )
         )
         row = result.one_or_none()
@@ -1579,7 +1634,7 @@ class HomeRepository:
             mine.user_id == user_id,
             mine.viewed_at.is_(None),
             Photo.registered_date != today,
-            *self._visible_match_filters(user_id, partner, partner_photo),
+            *_visible_match_filters(user_id, partner, partner_photo),
         )
         base = (
             select(

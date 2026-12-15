@@ -581,6 +581,7 @@ def test_match_detail_returns_both_photos_and_partner() -> None:
         matched_at=now,
         hidden=False,
         postcard_permission="CAN_SEND",
+        partner_language="ja",
     )
     client, token = make_client(repository)
 
@@ -589,6 +590,7 @@ def test_match_detail_returns_both_photos_and_partner() -> None:
     assert response.status_code == 200
     assert response.json()["data"]["partner"]["nickname"] == "나란"
     assert response.json()["data"]["postcard_permission"] == "CAN_SEND"
+    assert response.json()["data"]["partner_language"] == "ja"
 
 
 def test_match_visibility_can_hide_and_restore() -> None:

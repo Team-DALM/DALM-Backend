@@ -1,4 +1,5 @@
 from calendar import monthrange
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from math import asin, cos, radians, sin, sqrt
@@ -26,6 +27,7 @@ from app.models import (
     PhotoEmbeddingJob,
     PhotoValidation,
     Postcard,
+    PostcardTranslationJob,
     Report,
     User,
     UserTerm,
@@ -330,6 +332,7 @@ class MatchDetailRow:
     similarity_scores: dict[str, float] | None = None
     distance_km: int | None = None
     explanation_translations: dict[str, str] | None = None
+    partner_language: str | None = None
 
 
 def resolve_postcard_permission(
@@ -782,6 +785,21 @@ class PostcardRow:
     read_at: datetime | None
     sent_at: datetime
     moment_thumbnail_url: str
+    sender_locale: str | None = None
+    source_language: str | None = None
+    content_translations: dict[str, str] | None = None
+    translation_job_status: str | None = None
+
+
+def latest_device_locale(user_id):
+    """그 사용자 기기 토큰 중 가장 최근에 쓴 것의 locale(스칼라 서브쿼리). 기기가 없으면 null."""
+    return (
+        select(DeviceToken.locale)
+        .where(DeviceToken.user_id == user_id)
+        .order_by(DeviceToken.last_used_at.desc(), DeviceToken.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
 
 
 class PostcardRepository:
@@ -805,6 +823,10 @@ class PostcardRepository:
                 Postcard.read_at,
                 Postcard.sent_at,
                 viewer_photo.image_url,
+                Postcard.sender_locale,
+                Postcard.source_language,
+                Postcard.content_translations,
+                PostcardTranslationJob.status,
             )
             .join(sender, sender.id == Postcard.sender_id)
             .join(receiver, receiver.id == Postcard.receiver_id)
@@ -816,10 +838,19 @@ class PostcardRepository:
                 ),
             )
             .join(viewer_photo, viewer_photo.id == viewer_participant.photo_id)
+            .outerjoin(
+                PostcardTranslationJob, PostcardTranslationJob.postcard_id == Postcard.id
+            )
         )
 
     async def send(
-        self, user_id: UUID, match_id: UUID, content: str, idempotency_key: UUID | None
+        self,
+        user_id: UUID,
+        match_id: UUID,
+        content: str,
+        idempotency_key: UUID | None,
+        *,
+        sender_locale: str | None = None,
     ) -> PostcardRow:
         if idempotency_key is not None:
             existing_id = (
@@ -885,8 +916,20 @@ class PostcardRepository:
             receiver_id=receiver_id,
             content=content,
             idempotency_key=idempotency_key,
+            sender_locale=sender_locale,
         )
         self._session.add(postcard)
+        if sender_locale is not None:
+            receiver_locale = (
+                await self._session.execute(select(latest_device_locale(receiver_id)))
+            ).scalar_one_or_none()
+            if receiver_locale is not None and receiver_locale != sender_locale:
+                # 받는 사람이 열기 전에 번역이 준비되도록 보낼 때 바로 작업을 만든다.
+                self._session.add(
+                    PostcardTranslationJob(
+                        postcard_id=postcard.id, status="PENDING", attempt_count=0
+                    )
+                )
         template = TEMPLATES["POSTCARD_RECEIVED"]
         self._session.add(
             Notification(
@@ -978,6 +1021,23 @@ class PostcardRepository:
         if row is None:
             raise ApiError(404, "POSTCARD_NOT_FOUND", "엽서를 찾을 수 없습니다.")
         return PostcardRow(*row)
+
+    async def ensure_translation_jobs(self, postcard_ids: Sequence[UUID]) -> None:
+        """작업이 없는 엽서에만 번역 작업을 만든다. 이미 있으면(실패 포함) 그대로 둔다."""
+        if not postcard_ids:
+            return
+        await self._session.execute(
+            insert(PostcardTranslationJob)
+            .values(
+                [
+                    {"id": uuid4(), "postcard_id": postcard_id, "status": "PENDING",
+                     "attempt_count": 0}
+                    for postcard_id in dict.fromkeys(postcard_ids)
+                ]
+            )
+            .on_conflict_do_nothing(index_elements=[PostcardTranslationJob.postcard_id])
+        )
+        await self._session.commit()
 
     async def set_visibility(self, user_id: UUID, postcard_id: UUID, *, hidden: bool) -> None:
         postcard = await self._session.scalar(
@@ -1572,6 +1632,7 @@ class HomeRepository:
                     partner_photo.latitude_cell,
                     partner_photo.longitude_cell,
                     Match.explanation_translations,
+                    latest_device_locale(partner.user_id),
                 )
                 .join(mine, and_(mine.match_id == Match.id, mine.user_id == user_id))
                 .join(partner, and_(partner.match_id == Match.id, partner.user_id != user_id))
@@ -1600,6 +1661,7 @@ class HomeRepository:
             hidden=row[13] is not None,
             similarity_scores=row[16],
             explanation_translations=row[21],
+            partner_language=row[22],
             distance_km=approximate_distance_km(*row[17:21]) if row[4] is None and row[8] is None and not row[14] else None,
             postcard_permission=resolve_postcard_permission(
                 blocked=bool(row[14]),

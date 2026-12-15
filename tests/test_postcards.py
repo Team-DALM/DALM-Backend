@@ -48,9 +48,12 @@ class FakePostcardRepository:
         self.sent = None
         self.deleted = None
         self.hidden_ids = set()
+        self.sender_locale = None
+        self.translation_jobs = []
 
-    async def send(self, user_id, match_id, content, idempotency_key):
+    async def send(self, user_id, match_id, content, idempotency_key, *, sender_locale=None):
         self.sent = (user_id, match_id, content, idempotency_key)
+        self.sender_locale = sender_locale
         item = row()
         self.rows = [item]
         return item
@@ -97,6 +100,9 @@ class FakePostcardRepository:
 
     async def delete(self, user_id, postcard_id):
         self.deleted = postcard_id
+
+    async def ensure_translation_jobs(self, postcard_ids):
+        self.translation_jobs.extend(postcard_ids)
 
 
 def make_client(repository=None):
@@ -192,6 +198,8 @@ def test_send_postcard_preserves_allowed_text(content):
             (SimpleNamespace(user_id=uuid4()), None),
         ])),
         Mock(first=Mock(return_value=None)),
+        Mock(scalar_one_or_none=Mock(return_value=None)),
+        # 받는 사람 기기 언어. 기기가 없으면 번역 작업은 읽을 때 만든다.
         Mock(scalar_one_or_none=Mock(return_value=None)),
     ])
     session.commit = AsyncMock()

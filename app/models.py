@@ -326,6 +326,41 @@ class Postcard(Base):
     receiver_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sender_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     receiver_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 보낼 때의 요청 언어(ko·en·ja). 번역이 필요할지 미리 짐작하는 데만 쓴다. 옛 엽서는 null.
+    sender_locale: Mapped[str | None] = mapped_column(String(5))
+    # AI가 판정한 원문 언어. 번역 전에는 null.
+    source_language: Mapped[str | None] = mapped_column(String(5))
+    # 원문 언어를 뺀 언어별 번역 {"en": ..., "ja": ...}. content는 언제나 원문이다.
+    content_translations: Mapped[dict[str, str] | None] = mapped_column(JSONB)
+
+
+class PostcardTranslationJob(Base):
+    """받는 사람의 언어가 원문과 다를 때 AI 워커가 엽서를 세 언어로 번역하는 작업."""
+
+    __tablename__ = "postcard_translation_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED')",
+            name="postcard_translation_jobs_status_ck",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4)
+    postcard_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), ForeignKey("postcards.id"), unique=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    worker_id: Mapped[str | None] = mapped_column(String(100))
+    error_code: Mapped[str | None] = mapped_column(String(50))
+    error_message: Mapped[str | None] = mapped_column(String(500))
+    llm_model: Mapped[str | None] = mapped_column(String(100))
+    model_name: Mapped[str | None] = mapped_column(String(100))
+    model_version: Mapped[str | None] = mapped_column(String(50))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class DeviceToken(Base):

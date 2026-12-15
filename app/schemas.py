@@ -563,6 +563,10 @@ class MatchDetailData(BaseModel):
         "BLOCKED",
     ] = Field(description="현재 사용자의 엽서 발송 가능 상태")
     distance_km: int | None = Field(default=None, ge=0, description="양쪽이 공유한 대략적 위치 간 거리")
+    partner_language: Literal["ko", "en", "ja"] | None = Field(
+        default=None,
+        description="상대가 가장 최근에 쓴 기기의 언어. 엽서가 그 언어로 번역돼 전해짐. 기기가 없으면 null",
+    )
 
 
 
@@ -664,11 +668,30 @@ class PostcardData(BaseModel):
     match_id: UUID = Field(description="엽서가 연결된 매칭 고유 ID")
     sender: PostcardUser = Field(description="엽서 발신자")
     receiver: PostcardUser = Field(description="엽서 수신자")
-    content: str = Field(description="엽서 본문")
+    content: str = Field(description="엽서 본문. 번역과 관계없이 언제나 보낸 사람이 쓴 원문")
     is_read: bool = Field(description="수신자의 읽음 여부")
     read_at: datetime | None = Field(description="수신자가 읽은 시각. 읽지 않았으면 null")
     sent_at: datetime = Field(description="엽서 발송 시각")
     moment_thumbnail_url: str = Field(description="매칭된 내 순간 썸네일 URL")
+    source_language: Literal["ko", "en", "ja"] | None = Field(
+        default=None,
+        description="원문 언어. AI 판정 전에는 보낼 때의 요청 언어, 둘 다 없는 옛 엽서는 null",
+    )
+    translated_content: str | None = Field(
+        default=None,
+        description=(
+            "요청 언어(Accept-Language)로 된 번역. 받는 사람에게만 주며, 번역이 필요 없거나 "
+            "아직 없거나 실패면 null"
+        ),
+    )
+    translation_status: Literal["NOT_NEEDED", "PENDING", "COMPLETED", "FAILED"] = Field(
+        default="NOT_NEEDED",
+        description=(
+            "NOT_NEEDED: 보낸 사람이 조회했거나 요청 언어가 원문 언어와 같음. "
+            "PENDING: 번역 대기·진행 중(몇 초 뒤 상세를 다시 조회). COMPLETED: translated_content 있음. "
+            "FAILED: 번역 실패 또는 그 언어 번역만 검사에서 빠짐"
+        ),
+    )
 
 
 class PostcardVisibilityRequest(BaseModel):
@@ -777,6 +800,25 @@ class PhotoEmbeddingResultRequest(BaseModel):
     )
     model_name: str = Field(min_length=1, max_length=100, description="임베딩 모델 이름")
     model_version: str = Field(min_length=1, max_length=50, description="임베딩 모델 버전")
+
+
+class PostcardTranslationResultRequest(BaseModel):
+    """AI 워커가 돌려주는 엽서 번역. 원문 언어 판정과 원문 언어를 뺀 언어별 번역."""
+
+    worker_id: str = Field(min_length=1, max_length=100, description="작업을 선점한 워커 식별자")
+    source_language: Literal["ko", "en", "ja"] = Field(
+        description="AI가 판정한 원문 언어. ko·en·ja가 아니면 422(워커는 failure로 보고)"
+    )
+    translations: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "언어별 번역 {\"en\": ..., \"ja\": ...}. 원문 언어 키, ko·en·ja 외 키, 빈 문자열, "
+            "400자 초과 값, 욕설이 걸린 한국어 번역은 버린다. 남은 번역이 없어도 완료로 처리한다"
+        ),
+    )
+    llm_model: str | None = Field(default=None, max_length=100, description="번역한 LLM 모델")
+    model_name: str = Field(min_length=1, max_length=100, description="번역 모델 이름")
+    model_version: str = Field(min_length=1, max_length=50, description="번역 모델 버전")
 
 
 class MatchExplanationResultRequest(BaseModel):

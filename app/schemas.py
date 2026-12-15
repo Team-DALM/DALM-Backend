@@ -813,7 +813,7 @@ class PostcardTranslationResultRequest(BaseModel):
         default=None,
         description=(
             "언어별 번역 {\"en\": ..., \"ja\": ...}. 원문 언어 키, ko·en·ja 외 키, 빈 문자열, "
-            "400자 초과 값, 욕설이 걸린 한국어 번역은 버린다. 남은 번역이 없어도 완료로 처리한다"
+            "800자 초과 값, 욕설이 걸린 한국어 번역은 버린다. 남은 번역이 없어도 완료로 처리한다"
         ),
     )
     llm_model: str | None = Field(default=None, max_length=100, description="번역한 LLM 모델")

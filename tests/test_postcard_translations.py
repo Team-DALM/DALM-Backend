@@ -276,10 +276,12 @@ def test_legacy_postcard_without_locale_is_listed():
 
 def test_clean_drops_source_unknown_empty_and_long_values():
     cleaned = clean_postcard_translations(
-        {"ko": "원문", "en": "x" * 401, "ja": " こんにちは ", "fr": "Bonjour", "zh": ""}, "ko"
+        {"ko": "원문", "en": "x" * 801, "ja": " こんにちは ", "fr": "Bonjour", "zh": ""}, "ko"
     )
     assert cleaned == {"ja": "こんにちは"}
-    assert clean_postcard_translations({"en": "x" * 400}, "ja") == {"en": "x" * 400}
+    # 영어는 한국어보다 길어지므로 800자까지 받고, 801자부터 버린다.
+    assert clean_postcard_translations({"en": "x" * 800}, "ja") == {"en": "x" * 800}
+    assert clean_postcard_translations({"en": "x" * 801, "ko": "안녕"}, "ja") == {"ko": "안녕"}
 
 
 def test_clean_accepts_korean_for_foreign_original():
@@ -339,7 +341,7 @@ def test_result_api_cleans_translations(monkeypatch):
         f"/internal/v1/postcard-translations/{uuid4()}/result",
         headers={"X-DALM-Internal-Key": "internal"},
         json={"worker_id": "w1", "source_language": "ko",
-              "translations": {"ko": "원문", "en": "Hello", "ja": "x" * 401},
+              "translations": {"ko": "원문", "en": "Hello", "ja": "x" * 801},
               "llm_model": "gemini-3.5-flash-lite", "model_name": "parallel-translator",
               "model_version": "0.1.0"},
     )

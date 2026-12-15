@@ -22,7 +22,7 @@ from app.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, clean_translations
 from app.models import Postcard, PostcardTranslationJob
 from app.postcard_content import contains_profanity
 
-TRANSLATION_MAX_LENGTH = 400
+TRANSLATION_MAX_LENGTH = 800
 
 TranslationStatus = Literal["NOT_NEEDED", "PENDING", "COMPLETED", "FAILED"]
 
@@ -66,7 +66,7 @@ def translation_view(
 
 
 def clean_postcard_translations(value: object, source_language: str) -> dict[str, str] | None:
-    """원문 언어 키·모르는 키·빈 문자열·400자 초과 값을 버리고, 한국어 번역은 욕설 검사를 한다."""
+    """원문 언어 키·모르는 키·빈 문자열·800자 초과 값을 버리고, 한국어 번역은 욕설 검사를 한다."""
     targets = tuple(locale for locale in SUPPORTED_LOCALES if locale != source_language)
     cleaned = clean_translations(value, max_length=TRANSLATION_MAX_LENGTH, locales=targets)
     if cleaned and "ko" in cleaned and contains_profanity(cleaned["ko"]):

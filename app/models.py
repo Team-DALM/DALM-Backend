@@ -39,7 +39,7 @@ class User(Base):
     )
     kakao_id: Mapped[str | None] = mapped_column(String(100), index=True, nullable=True)
     apple_id: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
-    nickname: Mapped[str | None] = mapped_column(String(12), unique=True, nullable=True)
+    nickname: Mapped[str | None] = mapped_column(String(20), unique=True, nullable=True)
     profile_image_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     bio: Mapped[str | None] = mapped_column(String(100), nullable=True)
     marketing_agreed: Mapped[bool] = mapped_column(Boolean, default=False)

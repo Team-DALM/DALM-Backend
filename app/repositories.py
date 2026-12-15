@@ -1117,6 +1117,7 @@ class HomeRepository:
         mock_passed: bool = False,
         latitude_cell: int | None = None,
         longitude_cell: int | None = None,
+        image_variants: dict[str, dict] | None = None,
     ) -> Photo:
         await self.expire_stale_validations(user_id)
         user = await self._session.get(User, user_id, with_for_update=True)
@@ -1174,6 +1175,7 @@ class HomeRepository:
             latitude_cell=latitude_cell,
             longitude_cell=longitude_cell,
             search_expires_at=now + timedelta(days=7) if mock_passed else None,
+            image_variants=image_variants,
         )
         self._session.add(photo)
         if mock_passed:

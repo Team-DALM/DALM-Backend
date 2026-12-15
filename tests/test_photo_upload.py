@@ -34,17 +34,21 @@ class FakeDependency:
 class FakeStorage:
     def __init__(self) -> None:
         self.uploaded = None
+        self.uploads = []
         self.deleted = []
         self.signed = None
+        self.signed_calls = 0
 
     async def upload(self, key, content, content_type):
         self.uploaded = (key, content, content_type)
+        self.uploads.append(self.uploaded)
 
     async def delete(self, key):
         self.deleted.append(key)
 
     async def signed_url(self, key, expires_in):
         self.signed = (key, expires_in)
+        self.signed_calls += 1
         return "https://storage.example/signed"
 
 

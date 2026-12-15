@@ -1,4 +1,7 @@
 import asyncio
+import time
+from collections import OrderedDict
+from collections.abc import Callable
 from typing import Protocol
 
 import boto3
@@ -6,6 +9,9 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.errors import ApiError
+
+# 저장 경로마다 내용이 바뀌지 않으므로(덮어쓰기 금지) 오래 캐시해도 된다. 비공개 사진이라 private.
+OBJECT_CACHE_CONTROL = "private, max-age=31536000, immutable"
 
 
 class PhotoStorage(Protocol):
@@ -57,7 +63,7 @@ class S3PhotoStorage:
             await asyncio.to_thread(
                 self._client.put_object,
                 Bucket=self._bucket, Key=key, Body=content,
-                ContentType=content_type, IfNoneMatch="*",
+                ContentType=content_type, CacheControl=OBJECT_CACHE_CONTROL, IfNoneMatch="*",
             )
         except ClientError as exc:
             if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412:
@@ -74,6 +80,29 @@ class S3PhotoStorage:
         except (BotoCoreError, ClientError) as exc:
             raise self._unavailable() from exc
 
+    async def download(self, key: str) -> bytes:
+        """백필 스크립트용. API 요청 경로에서는 쓰지 않는다."""
+        try:
+            response = await asyncio.to_thread(
+                self._client.get_object, Bucket=self._bucket, Key=key
+            )
+            return await asyncio.to_thread(response["Body"].read)
+        except (BotoCoreError, ClientError) as exc:
+            raise self._unavailable() from exc
+
+    async def set_cache_control(self, key: str, content_type: str) -> None:
+        """이미 올라간 객체에 Cache-Control을 붙인다(같은 키로 메타데이터만 교체 복사)."""
+        try:
+            await asyncio.to_thread(
+                self._client.copy_object,
+                Bucket=self._bucket, Key=key,
+                CopySource={"Bucket": self._bucket, "Key": key},
+                MetadataDirective="REPLACE",
+                ContentType=content_type, CacheControl=OBJECT_CACHE_CONTROL,
+            )
+        except (BotoCoreError, ClientError) as exc:
+            raise self._unavailable() from exc
+
     async def signed_url(self, key: str, expires_in: int) -> str:
         try:
             return await asyncio.to_thread(
@@ -83,3 +112,46 @@ class S3PhotoStorage:
             )
         except (BotoCoreError, ClientError) as exc:
             raise self._unavailable() from exc
+
+
+class SignedUrlCache:
+    """같은 객체의 서명 URL을 일정 시간 재사용해 앱·HTTP 캐시가 듣게 한다.
+
+    서명 URL은 요청마다 바뀌면 캐시 키가 매번 달라진다. 서명 유효 시간(ttl) 안에서
+    reuse_seconds 동안은 같은 URL을 돌려주므로, 돌려준 URL은 언제나 최소
+    ttl - reuse_seconds 초 동안 유효하다. 권한 확인은 요청마다 그대로 한다.
+    """
+
+    def __init__(
+        self,
+        *,
+        reuse_seconds: int,
+        max_entries: int = 10_000,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._reuse_seconds = max(0, reuse_seconds)
+        self._max_entries = max_entries
+        self._clock = clock
+        self._entries: OrderedDict[tuple[str, int], tuple[str, float]] = OrderedDict()
+
+    async def get(self, storage: PhotoStorage, key: str, ttl: int) -> tuple[str, int]:
+        """(서명 URL, 이 URL을 캐시해도 되는 남은 초)를 돌려준다."""
+        reuse = min(self._reuse_seconds, max(0, ttl - 60))
+        now = self._clock()
+        cache_key = (key, ttl)
+        cached = self._entries.get(cache_key)
+        if cached is not None and now - cached[1] < reuse:
+            self._entries.move_to_end(cache_key)
+            return cached[0], max(1, int(reuse - (now - cached[1])))
+        url = await storage.signed_url(key, ttl)
+        if reuse <= 0:
+            return url, 0
+        self._entries[cache_key] = (url, now)
+        self._entries.move_to_end(cache_key)
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
+        return url, reuse
+
+    def invalidate(self, key: str) -> None:
+        for cache_key in [item for item in self._entries if item[0] == key]:
+            del self._entries[cache_key]

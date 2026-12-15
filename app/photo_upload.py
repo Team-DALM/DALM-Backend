@@ -10,6 +10,20 @@ SUPPORTED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 FORMAT_CONTENT_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
 
 
+# 목록 칸과 상세 화면용 축소본. 긴 변 기준 픽셀과 WebP 화질.
+# 화질 80~82는 이 크기에서 원본(화질 90)과 눈으로 구분하기 어려운 선이다.
+IMAGE_VARIANT_SPECS: dict[str, tuple[int, int]] = {"thumb": (400, 80), "medium": (1080, 82)}
+IMAGE_SIZES = ("thumb", "medium", "full")
+
+
+@dataclass(frozen=True, slots=True)
+class ImageVariant:
+    name: str
+    content: bytes
+    width: int
+    height: int
+
+
 @dataclass(frozen=True, slots=True)
 class ProcessedPhoto:
     content: bytes
@@ -17,6 +31,35 @@ class ProcessedPhoto:
     checksum: str
     width: int
     height: int
+    variants: tuple[ImageVariant, ...] = ()
+
+
+def variant_storage_key(original_key: str, name: str) -> str:
+    """photos/{user}/{photo}/original.webp → photos/{user}/{photo}/{name}.webp"""
+    directory, _, _ = original_key.rpartition("/")
+    return f"{directory}/{name}.webp" if directory else f"{name}.webp"
+
+
+def build_variants(image: Image.Image) -> tuple[ImageVariant, ...]:
+    """원본보다 작아지는 크기만 만든다. 원본이 더 작으면 그 크기는 원본을 그대로 쓴다."""
+    rgb = image.convert("RGB")
+    variants = []
+    for name, (long_edge, quality) in IMAGE_VARIANT_SPECS.items():
+        width, height = rgb.size
+        if max(width, height) <= long_edge:
+            continue
+        scale = long_edge / max(width, height)
+        size = (max(1, round(width * scale)), max(1, round(height * scale)))
+        resized = rgb.resize(size, Image.Resampling.LANCZOS)
+        output = BytesIO()
+        resized.save(output, format="WEBP", quality=quality, method=4, exif=b"")
+        variants.append(ImageVariant(name, output.getvalue(), *size))
+    return tuple(variants)
+
+
+def build_variants_from_bytes(content: bytes) -> tuple[ImageVariant, ...]:
+    with Image.open(BytesIO(content)) as source:
+        return build_variants(ImageOps.exif_transpose(source))
 
 
 def process_photo(
@@ -67,6 +110,7 @@ def process_photo(
                 rgb.paste(normalized.convert("RGB"))
             output = BytesIO()
             rgb.save(output, format="WEBP", quality=90, method=6, exif=b"")
+            variants = build_variants(rgb)
     except ApiError:
         raise
     except (UnidentifiedImageError, OSError, ValueError) as exc:
@@ -78,4 +122,5 @@ def process_photo(
         checksum=hashlib.sha256(sanitized).hexdigest(),
         width=width,
         height=height,
+        variants=variants,
     )

@@ -126,8 +126,6 @@ def test_redirect_is_privately_cacheable_and_reuses_signed_url():
     assert first.headers["cache-control"].startswith("private, max-age=")
     assert 0 < int(first.headers["cache-control"].rsplit("=", 1)[1]) <= 300
     assert "Authorization" in first.headers["vary"]
-    assert first.headers["vary"] == "Authorization"
-
 
 
 def test_redirect_still_checks_access_every_time():

@@ -84,6 +84,9 @@ class Photo(Base):
     )
     image_url: Mapped[str] = mapped_column(String(2048))
     storage_key: Mapped[str | None] = mapped_column(String(500), unique=True)
+    # 크기별 축소본 {"thumb": {"key", "width", "height"}, ...}. NULL이면 아직 만들지 않은 사진(백필 대상),
+    # {}이면 원본이 이미 작아서 축소본이 필요 없는 사진이다.
+    image_variants: Mapped[dict[str, dict] | None] = mapped_column(JSONB)
     checksum: Mapped[str | None] = mapped_column(String(64))
     ai_title: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(20), index=True)

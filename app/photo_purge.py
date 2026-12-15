@@ -30,8 +30,13 @@ async def purge_next_photo(session: AsyncSession, storage: PhotoStorage) -> bool
         await session.execute(delete(table).where(table.photo_id == photo.id))
 
     if photo.storage_key is not None:
+        keys = [
+            entry["key"] for entry in (photo.image_variants or {}).values()
+            if isinstance(entry, dict) and entry.get("key")
+        ] + [photo.storage_key]
         try:
-            await storage.delete(photo.storage_key)
+            for key in keys:
+                await storage.delete(key)
         except ApiError:
             logger.warning("Photo object cleanup will retry")
             photo.purge_available_at = now + timedelta(minutes=5)
@@ -39,6 +44,7 @@ async def purge_next_photo(session: AsyncSession, storage: PhotoStorage) -> bool
             return True
 
     photo.storage_key = None
+    photo.image_variants = None
     photo.purge_available_at = None
     await session.commit()
     return True

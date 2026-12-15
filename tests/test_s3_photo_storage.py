@@ -18,7 +18,8 @@ def test_upload_prevents_overwriting_existing_photo():
     asyncio.run(storage.upload("photos/user/id/original.webp", b"photo", "image/webp"))
     client.put_object.assert_called_once_with(
         Bucket="private-bucket", Key="photos/user/id/original.webp", Body=b"photo",
-        ContentType="image/webp", IfNoneMatch="*",
+        ContentType="image/webp", CacheControl="private, max-age=31536000, immutable",
+        IfNoneMatch="*",
     )
     client.put_object.side_effect = ClientError(
         {"Error": {"Code": "PreconditionFailed"}, "ResponseMetadata": {"HTTPStatusCode": 412}},

@@ -64,9 +64,10 @@ from app.photo_embeddings import PhotoEmbeddingData
 from app.photo_storage import (
     PhotoStorage,
     S3PhotoStorage,
+    SignedUrlCache,
     UnconfiguredPhotoStorage,
 )
-from app.photo_upload import process_photo
+from app.photo_upload import process_photo, variant_storage_key
 from app.push import push_credentials, run_push_delivery
 from app.rate_limits import IP_LIMITS, RateLimiter, client_ip_limit
 from app.repositories import (
@@ -253,6 +254,9 @@ def create_app(
     app.state.kakao_client = resolved_kakao_client
     app.state.apple_client = resolved_apple_client
     app.state.photo_storage = resolved_photo_storage
+    image_url_cache = SignedUrlCache(
+        reuse_seconds=resolved_settings.photo_signed_url_reuse_seconds
+    )
     app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RedisError, infrastructure_error_handler)  # type: ignore[arg-type]
@@ -714,7 +718,27 @@ def create_app(
             min_height=resolved_settings.photo_min_height,
         )
         storage_key = f"photos/{user_id}/{photo_id}/original.webp"
-        await storage.upload(storage_key, processed.content, processed.content_type)
+        image_variants = {
+            variant.name: {
+                "key": variant_storage_key(storage_key, variant.name),
+                "width": variant.width,
+                "height": variant.height,
+            }
+            for variant in processed.variants
+        }
+        uploaded_keys: list[str] = []
+        try:
+            for variant in processed.variants:
+                key = image_variants[variant.name]["key"]
+                await storage.upload(key, variant.content, processed.content_type)
+                uploaded_keys.append(key)
+            await storage.upload(storage_key, processed.content, processed.content_type)
+            uploaded_keys.append(storage_key)
+        except Exception:
+            for key in uploaded_keys:
+                with suppress(Exception):
+                    await storage.delete(key)
+            raise
         try:
             photo = await repository.create_photo(
                 photo_id=photo_id,
@@ -726,10 +750,12 @@ def create_app(
                 mock_passed=resolved_settings.mock_validation_on_upload,
                 latitude_cell=latitude_cell,
                 longitude_cell=longitude_cell,
+                image_variants=image_variants,
             )
         except Exception:
-            with suppress(Exception):
-                await storage.delete(storage_key)
+            for key in uploaded_keys:
+                with suppress(Exception):
+                    await storage.delete(key)
             raise
         return ApiResponse(
             data=CreatePhotoData(
@@ -986,26 +1012,61 @@ def create_app(
         response_class=RedirectResponse,
         tags=["Photos"],
         summary="사진 이미지 접근",
-        description="사진 접근 권한을 확인한 후 짧게 유효한 비공개 저장소 URL로 이동합니다.",
+        description=(
+            "사진 접근 권한을 확인한 후 짧게 유효한 비공개 저장소 URL로 이동합니다. "
+            "size=thumb는 긴 변 400px, size=medium은 긴 변 1080px WebP 축소본이고, "
+            "size=full이나 size 생략은 원본입니다. 원본이 요청 크기보다 작거나 축소본이 아직 "
+            "없는 사진은 원본으로 이동하며, 실제로 준 크기를 X-DALM-Image-Size 헤더로 알려 줍니다. "
+            "같은 사진·크기에는 일정 시간 같은 URL을 돌려주고, 307 응답의 Cache-Control "
+            "max-age는 그 URL을 다시 써도 되는 남은 초입니다."
+        ),
+        responses={
+            307: {
+                "description": "비공개 저장소의 서명 URL로 이동",
+                "headers": {
+                    "Location": {"schema": {"type": "string"}},
+                    "Cache-Control": {
+                        "description": "private, max-age=<같은 URL을 재사용해도 되는 초>",
+                        "schema": {"type": "string"},
+                    },
+                    "X-DALM-Image-Size": {
+                        "description": "실제로 준 크기 (thumb, medium, full)",
+                        "schema": {"type": "string", "enum": ["thumb", "medium", "full"]},
+                    },
+                },
+            }
+        },
     )
     async def get_photo_image(
         photo_id: UUID,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
         repository: Annotated[HomeRepository, Depends(get_home_repository)],
         storage: Annotated[PhotoStorage, Depends(get_photo_storage)],
+        size: Annotated[
+            Literal["thumb", "medium", "full"] | None,
+            Query(description="이미지 크기. thumb(긴 변 약 400px), medium(약 1080px), full(원본). 생략하면 원본"),
+        ] = None,
     ) -> RedirectResponse:
         photo = await repository.get_photo(photo_id)
         if photo is None or photo.deleted_at is not None or photo.storage_key is None:
             raise ApiError(404, "PHOTO_NOT_FOUND", "사진을 찾을 수 없습니다.")
         if not await repository.can_access_photo(authenticated_user_id(claims), photo_id):
             raise ApiError(403, "PHOTO_ACCESS_DENIED", "사진에 접근할 권한이 없습니다.")
-        signed_url = await storage.signed_url(
-            photo.storage_key, resolved_settings.photo_signed_url_ttl_seconds
+        key, served_size = photo.storage_key, "full"
+        variant = (getattr(photo, "image_variants", None) or {}).get(size or "full")
+        if isinstance(variant, dict) and variant.get("key"):
+            key, served_size = variant["key"], size or "full"
+        signed_url, max_age = await image_url_cache.get(
+            storage, key, resolved_settings.photo_signed_url_ttl_seconds
         )
         return RedirectResponse(
             signed_url,
             status_code=status.HTTP_307_TEMPORARY_REDIRECT,
-            headers={"Cache-Control": "no-store"},
+            headers={
+                "Cache-Control": f"private, max-age={max_age}" if max_age else "no-store",
+                "Vary": "Authorization",
+                "X-DALM-Image-Size": served_size,
+            },
         )
 
     @app.get(

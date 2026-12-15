@@ -320,7 +320,7 @@ def test_match_restriction_hides_partner_photo_and_blocks_url_reissue(today_matc
     original = client.get(path, headers=auth(token), follow_redirects=False)
     assert original.status_code == 307
     assert original.headers["location"] == "https://example.com/signed"
-    assert original.headers["cache-control"] == "no-store"
+    assert original.headers["cache-control"].startswith("private, max-age=")
     assert issued_keys == [f"photos/{partner_photo_id}.webp"]
     assert client.patch(f"/v1/matches/{match_id}/viewed", headers=auth(token)).status_code == 200
     with engine.begin() as connection:

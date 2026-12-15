@@ -74,7 +74,8 @@ def process_photo(
         mib = 1024 * 1024
         limit = f"{max_bytes // mib} MiB" if max_bytes % mib == 0 else f"{max_bytes:,}바이트"
         raise ApiError(
-            413, "IMAGE_TOO_LARGE", f"사진 파일은 {limit} 이하여야 합니다. 크기를 줄여 다시 등록해 주세요."
+            413, "IMAGE_TOO_LARGE", f"사진 파일은 {limit} 이하여야 합니다. 크기를 줄여 다시 등록해 주세요.",
+            params={"limit": limit if max_bytes % mib == 0 else f"{max_bytes:,} bytes"},
         )
     if content_type not in SUPPORTED_CONTENT_TYPES:
         raise ApiError(
@@ -98,6 +99,7 @@ def process_photo(
                     422,
                     "IMAGE_RESOLUTION_TOO_SMALL",
                     f"사진은 최소 {min_width}x{min_height} 픽셀이어야 합니다.",
+                    params={"width": min_width, "height": min_height},
                 )
             if abs(width / height - 0.8) > 0.01:
                 raise ApiError(422, "INVALID_IMAGE_RATIO", "사진 비율은 4:5여야 합니다.")

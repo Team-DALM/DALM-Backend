@@ -11,6 +11,7 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import Database
+from app.i18n import normalize_locale, notification_text
 from app.models import DeviceToken, Notification, NotificationSetting, Photo, User
 
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -180,7 +181,7 @@ async def deliver_next(database, messaging, firebase, firebase_error):
                         messaging.Message(
                             token=device.token,
                             notification=messaging.Notification(
-                                title=event.title, body=event.message
+                                **push_text(event, getattr(device, "locale", None))
                             ),
                             data=data,
                         ),
@@ -198,6 +199,15 @@ async def deliver_next(database, messaging, firebase, firebase_error):
 
         event.push_finished_at = now
         await session.commit()
+
+
+def push_text(event, locale: str | None) -> dict[str, str]:
+    """기기에 저장된 언어로 알림 제목·본문을 만든다. 모르는 문구는 저장된 원문(한국어) 그대로."""
+    resolved = normalize_locale(locale) or "ko"
+    return {
+        "title": notification_text(event.title, resolved),
+        "body": notification_text(event.message, resolved),
+    }
 
 
 def push_credentials() -> str | None:

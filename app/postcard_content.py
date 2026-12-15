@@ -21,13 +21,22 @@ _ENGLISH_ABUSE = re.compile(
 )
 
 
-def validate_postcard_content(content: str) -> None:
+def _normalize(content: str) -> str:
     # Normalize only the comparison text, preserving the sender's original message.
     visible = "".join(char for char in content if unicodedata.category(char) != "Cf")
-    normalized = unicodedata.normalize("NFKC", visible).casefold()
-    if not normalized.strip():
+    return unicodedata.normalize("NFKC", visible).casefold()
+
+
+def contains_profanity(content: str) -> bool:
+    """보낼 때 원문 검사와 같은 규칙. AI 번역 결과(한국어)를 거를 때도 쓴다."""
+    normalized = _normalize(content)
+    return bool(_KOREAN_ABUSE.search(normalized) or _ENGLISH_ABUSE.search(normalized))
+
+
+def validate_postcard_content(content: str) -> None:
+    if not _normalize(content).strip():
         raise ApiError(422, "INVALID_POSTCARD_CONTENT", "엽서 내용을 입력해주세요.")
-    if _KOREAN_ABUSE.search(normalized) or _ENGLISH_ABUSE.search(normalized):
+    if contains_profanity(content):
         raise ApiError(
             422, "POSTCARD_PROFANITY_NOT_ALLOWED", "욕설이나 비속어를 빼고 다시 보내주세요."
         )

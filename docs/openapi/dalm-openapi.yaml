@@ -1595,6 +1595,12 @@ components:
         postcard_permission:
           type: string
           enum: [CAN_SEND, WAITING_FOR_FIRST, WAITING_FOR_REPLY, BLOCKED]
+        partner_language:
+          description: 상대가 가장 최근에 쓴 기기의 언어. 엽서가 이 언어로 번역돼 전해짐. 기기가 없으면 null
+          oneOf:
+            - type: string
+              enum: [ko, en, ja]
+            - type: 'null'
 
     MatchedPhoto:
       type: object
@@ -1725,6 +1731,21 @@ components:
         moment_thumbnail_url:
           type: string
           format: uri
+        source_language:
+          description: 원문 언어. AI 판정 전에는 보낼 때의 요청 언어, 둘 다 없는 옛 엽서는 null
+          oneOf:
+            - type: string
+              enum: [ko, en, ja]
+            - type: 'null'
+        translated_content:
+          description: 요청 언어로 된 번역. 받는 사람이 아니거나, 필요 없거나, 아직 없거나, 실패면 null
+          oneOf:
+            - type: string
+            - type: 'null'
+        translation_status:
+          type: string
+          enum: [NOT_NEEDED, PENDING, COMPLETED, FAILED]
+          description: PENDING이면 몇 초 뒤 상세를 다시 조회해 번역을 받음
 
     PostcardResponse:
       allOf:

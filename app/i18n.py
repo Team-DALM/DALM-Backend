@@ -67,12 +67,18 @@ def normalize_locale(value: str | None) -> Locale | None:
     return language if language in SUPPORTED_LOCALES else None  # type: ignore[return-value]
 
 
-def clean_translations(value: object, *, max_length: int) -> dict[str, str] | None:
-    """작업자가 보낸 {언어: 문구}에서 en·ja만 남긴다. 모르는 키·빈 문자열·너무 긴 값은 버린다."""
+def clean_translations(
+    value: object, *, max_length: int, locales: tuple[str, ...] = TRANSLATION_LOCALES
+) -> dict[str, str] | None:
+    """작업자가 보낸 {언어: 문구}에서 locales(기본 en·ja)만 남긴다.
+
+    모르는 키·빈 문자열·너무 긴 값은 버린다. 엽서 번역처럼 원문이 한국어가 아닐 수 있으면
+    locales에 원문 언어를 뺀 언어를 넘긴다(ko 포함 가능).
+    """
     if not isinstance(value, Mapping):
         return None
     cleaned = {}
-    for locale in TRANSLATION_LOCALES:
+    for locale in locales:
         text = value.get(locale)
         if isinstance(text, str) and text.strip() and len(text.strip()) <= max_length:
             cleaned[locale] = text.strip()
@@ -128,6 +134,14 @@ ERROR_MESSAGES: dict[str, tuple[str, str]] = {
     "매칭 설명 작업을 찾을 수 없습니다.": ("Match explanation job not found.", "マッチ説明ジョブが見つかりません。"),
     "매칭 설명 작업의 실행 권한이 만료되었습니다.": (
         "The lease on this match explanation job has expired.", "マッチ説明ジョブの実行権限が期限切れです。"),
+    "이미 완료된 엽서 번역 작업입니다.": (
+        "This postcard translation job is already complete.",
+        "このポストカード翻訳ジョブはすでに完了しています。"),
+    "엽서 번역 작업을 찾을 수 없습니다.": (
+        "Postcard translation job not found.", "ポストカード翻訳ジョブが見つかりません。"),
+    "엽서 번역 작업의 실행 권한이 만료되었습니다.": (
+        "The lease on this postcard translation job has expired.",
+        "ポストカード翻訳ジョブの実行権限が期限切れです。"),
     "파일 내용과 이미지 형식이 일치하지 않습니다.": (
         "The file contents don't match the image format.", "ファイルの内容と画像形式が一致しません。"),
     "위도와 경도를 함께 전달해주세요.": (

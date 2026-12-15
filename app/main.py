@@ -87,6 +87,11 @@ from app.photo_storage import (
     UnconfiguredPhotoStorage,
 )
 from app.photo_upload import process_photo, variant_storage_key
+from app.postcard_translations import (
+    PostcardTranslationJobRepository,
+    clean_postcard_translations,
+    translation_view,
+)
 from app.push import push_credentials, run_push_delivery
 from app.rate_limits import IP_LIMITS, RateLimiter, client_ip_limit
 from app.repositories import (
@@ -146,6 +151,7 @@ from app.schemas import (
     PhotoValidationResultRequest,
     PostcardData,
     PostcardListData,
+    PostcardTranslationResultRequest,
     PostcardUser,
     PostcardVisibilityData,
     PostcardVisibilityRequest,
@@ -1060,6 +1066,72 @@ def create_app(
                                  "attempt_count": job.attempt_count,
                                  "next_attempt_at": job.next_attempt_at})
 
+    @app.post(
+        "/internal/v1/postcard-translations/claim", tags=["Internal"],
+        summary="엽서 번역 작업 선점",
+        description="받는 사람의 언어가 원문과 다른 엽서 하나를 세 언어로 번역할 작업을 선점합니다.",
+    )
+    async def claim_postcard_translation(
+        body: PhotoValidationClaimRequest,
+        session: Annotated[AsyncSession, Depends(get_session)],
+        internal_key: Annotated[str | None, Header(alias="X-DALM-Internal-Key")] = None,
+    ):
+        verify_internal_key(internal_key)
+        claimed = await PostcardTranslationJobRepository(session).claim_next(
+            worker_id=body.worker_id, lease_seconds=resolved_settings.validation_lease_seconds
+        )
+        if claimed is None:
+            return ApiResponse(data={"job": None})
+        job, postcard = claimed
+        return ApiResponse(data={"job": {
+            "job_id": job.id, "postcard_id": postcard.id, "content": postcard.content,
+            "sender_locale": postcard.sender_locale, "attempt": job.attempt_count,
+        }})
+
+    @app.post(
+        "/internal/v1/postcard-translations/{job_id}/result", tags=["Internal"],
+        summary="엽서 번역 결과 반영",
+        description=(
+            "AI가 판정한 원문 언어와 언어별 번역을 저장합니다. 원문 언어 키·모르는 키·빈 문자열·"
+            "400자 초과 값과 욕설이 걸린 한국어 번역은 버리고, 남은 번역이 없어도 완료로 처리합니다."
+        ),
+    )
+    async def apply_postcard_translation_result(
+        job_id: UUID,
+        body: PostcardTranslationResultRequest,
+        session: Annotated[AsyncSession, Depends(get_session)],
+        internal_key: Annotated[str | None, Header(alias="X-DALM-Internal-Key")] = None,
+    ):
+        verify_internal_key(internal_key)
+        translations = clean_postcard_translations(body.translations, body.source_language)
+        job = await PostcardTranslationJobRepository(session).apply_result(
+            job_id, worker_id=body.worker_id, source_language=body.source_language,
+            translations=translations, llm_model=body.llm_model,
+            model_name=body.model_name, model_version=body.model_version,
+        )
+        return ApiResponse(data={"job_id": job.id, "postcard_id": job.postcard_id,
+                                 "status": job.status,
+                                 "languages": sorted(translations or {})})
+
+    @app.post(
+        "/internal/v1/postcard-translations/{job_id}/failure", tags=["Internal"],
+        summary="엽서 번역 실패 반영", description="실패를 기록하고 재시도 여부를 결정합니다.",
+    )
+    async def fail_postcard_translation(
+        job_id: UUID,
+        body: PhotoValidationFailureRequest,
+        session: Annotated[AsyncSession, Depends(get_session)],
+        internal_key: Annotated[str | None, Header(alias="X-DALM-Internal-Key")] = None,
+    ):
+        verify_internal_key(internal_key)
+        job = await PostcardTranslationJobRepository(session).record_failure(
+            job_id, **body.model_dump(), max_attempts=resolved_settings.validation_max_attempts,
+            retry_base_seconds=resolved_settings.validation_retry_base_seconds,
+        )
+        return ApiResponse(data={"job_id": job.id, "status": job.status,
+                                 "attempt_count": job.attempt_count,
+                                 "next_attempt_at": job.next_attempt_at})
+
     @app.get(
         "/v1/photos/{photo_id}/image",
         response_class=RedirectResponse,
@@ -1548,6 +1620,7 @@ def create_app(
             matched_at=row.matched_at,
             hidden=row.hidden,
             postcard_permission=row.postcard_permission,
+            partner_language=row.partner_language,
         )
 
     @app.get(
@@ -1751,7 +1824,13 @@ def create_app(
                 "has_image": bool(target.storage_key and target.purge_available_at is None),
             }
         elif isinstance(target, Postcard):
-            target_data = {"sender_id": target.sender_id, "content": target.content}
+            # 신고 처리는 원문 기준이다. 번역은 운영자가 참고하도록 같이 보여 준다.
+            target_data = {
+                "sender_id": target.sender_id,
+                "content": target.content,
+                "source_language": target.source_language or target.sender_locale,
+                "content_translations": target.content_translations,
+            }
         elif target is not None:
             target_data = {"status": target.status, "nickname": target.nickname}
         await repository.audit(operator, "VIEW_REPORT", report_id)
@@ -1972,7 +2051,25 @@ def create_app(
     ) -> None:
         await repository.delete(authenticated_user_id(claims), notification_id)
 
-    def postcard_data(row: PostcardRow, locale: str = "ko") -> PostcardData:
+    def postcard_view(row: PostcardRow, viewer_id: UUID, locale: str):
+        return translation_view(
+            viewer_id=viewer_id, receiver_id=row.receiver_id, locale=locale,
+            sender_locale=row.sender_locale, source_language=row.source_language,
+            content_translations=row.content_translations,
+            job_status=row.translation_job_status,
+        )
+
+    async def postcards_data(
+        rows: list[PostcardRow], viewer_id: UUID, locale: str, repository: PostcardRepository
+    ) -> list[PostcardData]:
+        """받는 사람이 다른 언어로 읽는데 번역도 작업도 없으면 작업을 만든다(엽서당 하나)."""
+        views = [postcard_view(row, viewer_id, locale) for row in rows]
+        missing = [row.id for row, view in zip(rows, views, strict=True) if view.needs_job]
+        if missing:
+            await repository.ensure_translation_jobs(missing)
+        return [postcard_data(row, locale, view) for row, view in zip(rows, views, strict=True)]
+
+    def postcard_data(row: PostcardRow, locale: str, view) -> PostcardData:
         return PostcardData(
             id=row.id,
             match_id=row.match_id,
@@ -1983,6 +2080,9 @@ def create_app(
             read_at=row.read_at,
             sent_at=row.sent_at,
             moment_thumbnail_url=row.moment_thumbnail_url,
+            source_language=view.source_language,
+            translated_content=view.translated_content,
+            translation_status=view.status,
         )
 
     @app.post(
@@ -2013,10 +2113,11 @@ def create_app(
         content = request.content.strip()
         if not content:
             raise ApiError(422, "INVALID_POSTCARD_CONTENT", "엽서 내용을 입력해주세요.")
+        user_id = authenticated_user_id(claims)
         row = await repository.send(
-            authenticated_user_id(claims), match_id, content, idempotency_key
+            user_id, match_id, content, idempotency_key, sender_locale=locale
         )
-        return ApiResponse(data=postcard_data(row, locale))
+        return ApiResponse(data=(await postcards_data([row], user_id, locale, repository))[0])
 
     async def postcard_list(
         mailbox: str, user_id: UUID, repository: PostcardRepository, size: int, cursor: str | None,
@@ -2031,7 +2132,7 @@ def create_app(
         next_cursor = encode_cursor(page[-1].sent_at, page[-1].id) if has_next and page else None
         return ApiResponse(
             data=PostcardListData(
-                items=[postcard_data(row, locale) for row in page],
+                items=await postcards_data(page, user_id, locale, repository),
                 total_count=await repository.count(
                     user_id, mailbox=mailbox, hidden=hidden, match_id=match_id
                 ),
@@ -2095,11 +2196,9 @@ def create_app(
         locale: RequestLocale,
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
     ) -> ApiResponse[PostcardData]:
-        return ApiResponse(
-            data=postcard_data(
-                await repository.get(authenticated_user_id(claims), postcard_id), locale
-            )
-        )
+        user_id = authenticated_user_id(claims)
+        row = await repository.get(user_id, postcard_id)
+        return ApiResponse(data=(await postcards_data([row], user_id, locale, repository))[0])
 
     @app.delete(
         "/v1/postcards/{postcard_id}",
@@ -2148,11 +2247,9 @@ def create_app(
         locale: RequestLocale,
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
     ) -> ApiResponse[PostcardData]:
-        return ApiResponse(
-            data=postcard_data(
-                await repository.mark_read(authenticated_user_id(claims), postcard_id), locale
-            )
-        )
+        user_id = authenticated_user_id(claims)
+        row = await repository.mark_read(user_id, postcard_id)
+        return ApiResponse(data=(await postcards_data([row], user_id, locale, repository))[0])
 
     def notification_settings_data(settings) -> NotificationSettingsData:
         return NotificationSettingsData(

@@ -72,6 +72,13 @@ from app.i18n import (
 from app.kakao import KakaoClient
 from app.match_explanations import MatchExplanationJobRepository
 from app.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation, Postcard, Report
+from app.nickname import (
+    NICKNAME_MAX_LENGTH,
+    NICKNAME_MIN_LENGTH,
+    NICKNAME_RULE_DESCRIPTION,
+    nickname_characters_allowed,
+    normalize_nickname,
+)
 from app.photo_embeddings import PhotoEmbeddingData
 from app.photo_storage import (
     PhotoStorage,
@@ -436,9 +443,11 @@ def create_app(
         await service.revoke(request.refresh_token, claims.subject)
 
     def normalized_nickname(value: str) -> str:
-        nickname = value.strip()
-        if not 2 <= len(nickname) <= 12:
-            raise ApiError(422, "INVALID_NICKNAME", "닉네임은 2~12자로 입력해주세요.")
+        nickname = normalize_nickname(value)
+        if not NICKNAME_MIN_LENGTH <= len(nickname) <= NICKNAME_MAX_LENGTH:
+            raise ApiError(422, "INVALID_NICKNAME", "닉네임은 2~20자로 입력해주세요.")
+        if not nickname_characters_allowed(nickname):
+            raise ApiError(422, "INVALID_NICKNAME", "닉네임에 쓸 수 없는 문자가 있어요.")
         return nickname
 
     def normalized_bio(value: str | None) -> str | None:
@@ -479,7 +488,10 @@ def create_app(
     async def complete_onboarding(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
         repository: Annotated[UserRepository, Depends(get_user_repository)],
-        nickname: Annotated[str, Form()],
+        nickname: Annotated[str, Form(
+            description=NICKNAME_RULE_DESCRIPTION,
+            json_schema_extra={"minLength": NICKNAME_MIN_LENGTH, "maxLength": NICKNAME_MAX_LENGTH},
+        )],
         service_terms_agreed: Annotated[bool, Form()],
         privacy_policy_agreed: Annotated[bool, Form()],
         age_14_confirmed: Annotated[bool, Form()],
@@ -558,7 +570,10 @@ def create_app(
     async def update_my_profile(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
         repository: Annotated[UserRepository, Depends(get_user_repository)],
-        nickname: Annotated[str | None, Form()] = None,
+        nickname: Annotated[str | None, Form(
+            description=f"바꿀 닉네임. 생략하면 그대로. {NICKNAME_RULE_DESCRIPTION}",
+            json_schema_extra={"minLength": NICKNAME_MIN_LENGTH, "maxLength": NICKNAME_MAX_LENGTH},
+        )] = None,
         bio: Annotated[str | None, Form()] = None,
         profile_image: Annotated[UploadFile | None, File()] = None,
         remove_profile_image: Annotated[bool, Form()] = False,

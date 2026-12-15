@@ -144,8 +144,11 @@ ERROR_MESSAGES: dict[str, tuple[str, str]] = {
     "내부 API 인증에 실패했습니다.": ("Internal API authentication failed.", "内部API認証に失敗しました。"),
     "신고 처리 인증에 실패했습니다.": ("Moderation authentication failed.", "通報処理の認証に失敗しました。"),
     "유효한 조회 월을 입력해주세요.": ("Enter a valid month.", "有効な月を入力してください。"),
-    "닉네임은 2~12자로 입력해주세요.": (
-        "Nicknames must be 2–12 characters.", "ニックネームは2〜12文字で入力してください。"),
+    "닉네임은 2~20자로 입력해주세요.": (
+        "Nicknames must be 2–20 characters.", "ニックネームは2〜20文字で入力してください。"),
+    "닉네임에 쓸 수 없는 문자가 있어요.": (
+        "Your nickname contains characters that aren't allowed.",
+        "ニックネームに使えない文字が含まれています。"),
     "엽서 내용을 입력해주세요.": ("Write something on your postcard.", "ポストカードの内容を入力してください。"),
     "서로 다른 시작·종료 시각을 모두 지정해주세요.": (
         "Set both a start and an end time, and make them different.",

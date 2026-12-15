@@ -26,6 +26,7 @@ class PhotoEmbeddingData:
     model_name: str
     model_version: str
     ai_title: str | None = None
+    ai_title_translations: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         vectors = (

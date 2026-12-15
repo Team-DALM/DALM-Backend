@@ -5,17 +5,27 @@ from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.i18n import error_message, resolve_locale
+
 logger = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
     def __init__(
-        self, status_code: int, code: str, message: str, *, headers: dict[str, str] | None = None
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, object] | None = None,
     ) -> None:
         self.status_code = status_code
         self.code = code
         self.message = message
         self.headers = headers
+        # 문구에 들어가는 값. 영어·일본어 문구(app.i18n.ERROR_TEMPLATES)를 만들 때 쓴다.
+        self.params = params
 
 
 def _error_response(
@@ -25,7 +35,10 @@ def _error_response(
     code: str,
     message: str,
     headers: dict[str, str] | None = None,
+    params: dict[str, object] | None = None,
 ) -> JSONResponse:
+    locale = resolve_locale(request)
+    message = error_message(code, message, locale, params)
     request_id = request.headers.get("X-Request-ID") or str(uuid4())
     if request.method == "POST" and request.url.path == "/v1/photos":
         logger.warning(
@@ -44,7 +57,7 @@ def _error_response(
                 "request_id": request_id,
             },
         },
-        headers={**(headers or {}), "X-Request-ID": request_id},
+        headers={**(headers or {}), "X-Request-ID": request_id, "Content-Language": locale},
     )
 
 
@@ -55,6 +68,7 @@ async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
         code=exc.code,
         message=exc.message,
         headers=exc.headers,
+        params=exc.params,
     )
 
 

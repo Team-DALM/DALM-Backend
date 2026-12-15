@@ -101,6 +101,8 @@ class PhotoEmbeddingJobRepository:
         await self._session.execute(statement)
         if embedding.ai_title is not None:
             photo.ai_title = embedding.ai_title
+            # 새 제목과 짝이 맞지 않는 옛 번역이 남지 않도록 함께 바꾼다.
+            photo.ai_title_translations = embedding.ai_title_translations
         job.status = "COMPLETED"
         job.worker_id = None
         job.completed_at = datetime.now(UTC)

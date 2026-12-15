@@ -57,6 +57,18 @@ from app.errors import (
     infrastructure_error_handler,
     request_validation_error_handler,
 )
+from app.i18n import (
+    Locale,
+    clean_translations,
+    display_text,
+    feature_label,
+    monthly_summary,
+    normalize_locale,
+    notification_text,
+    pick_text,
+    request_locale,
+    resolve_locale,
+)
 from app.kakao import KakaoClient
 from app.match_explanations import MatchExplanationJobRepository
 from app.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation, Postcard, Report
@@ -233,7 +245,13 @@ def create_app(
 
     app = FastAPI(
         title="DALM API",
-        description="DALM Flutter 앱에서 사용하는 백엔드 REST API입니다.",
+        description=(
+            "DALM Flutter 앱에서 사용하는 백엔드 REST API입니다.\n\n"
+            "**언어**: 모든 요청의 `Accept-Language`를 q값 순서로 읽어 ko·en·ja 중 첫 번째 언어로 "
+            "서버 문구(error.message, 사진 거절 사유, 알림 제목·본문, 월별 요약 문장, 시선 태그 "
+            "표시 이름, AI 사진 제목·매칭 설명)를 줍니다. 헤더가 없거나 지원하지 않는 언어뿐이면 ko이고, "
+            "결정한 언어는 응답의 `Content-Language`에 담습니다. 응답 필드 이름·키는 언어와 상관없이 같습니다."
+        ),
         version="0.1.0",
         openapi_tags=[
             {"name": "Auth", "description": "카카오 로그인과 서비스 토큰 관리"},
@@ -284,6 +302,19 @@ def create_app(
                 if resolved_settings.enforce_ip_rate_limits:
                     return await infrastructure_error_handler(request, exc)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def content_language(request: Request, call_next):
+        # 가장 바깥 미들웨어: 오류 응답을 포함한 모든 응답에 결정된 언어를 알린다.
+        locale = resolve_locale(request)
+        response = await call_next(request)
+        response.headers["Content-Language"] = locale
+        if "accept-language" not in response.headers.get("Vary", "").lower():
+            vary = response.headers.get("Vary")
+            response.headers["Vary"] = f"{vary}, Accept-Language" if vary else "Accept-Language"
+        return response
+
+    RequestLocale = Annotated[Locale, Depends(request_locale)]
 
     def verify_internal_key(internal_key: str | None) -> None:
         expected_key = resolved_settings.internal_api_key
@@ -909,8 +940,12 @@ def create_app(
     ):
         verify_internal_key(internal_key)
         payload = body.model_dump(exclude={"worker_id"})
+        payload["ai_title_translations"] = (
+            clean_translations(payload.get("ai_title_translations"), max_length=100)
+            if payload.get("ai_title") is not None else None
+        )
         embedding = PhotoEmbeddingData(**{key: tuple(value) if key not in {
-            "ai_title", "labels", "model_name", "model_version"
+            "ai_title", "ai_title_translations", "labels", "model_name", "model_version"
         } else value for key, value in payload.items()})
         job = await PhotoEmbeddingJobRepository(session).apply_result(
             job_id, worker_id=body.worker_id, embedding=embedding
@@ -984,6 +1019,9 @@ def create_app(
         job = await MatchExplanationJobRepository(session).apply_result(
             job_id, worker_id=body.worker_id, explanation=body.explanation.strip(),
             source=body.source, model_name=body.model_name, model_version=body.model_version,
+            explanation_translations=clean_translations(
+                body.explanation_translations, max_length=200
+            ),
         )
         return ApiResponse(data={"job_id": job.id, "match_id": job.match_id, "status": job.status,
                                  "result_source": job.result_source})
@@ -1103,6 +1141,7 @@ def create_app(
     async def get_today_photo(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
         repository: Annotated[HomeRepository, Depends(get_home_repository)],
+        locale: RequestLocale,
     ) -> ApiResponse[TodayPhotoData]:
         user_id = authenticated_user_id(claims)
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
@@ -1114,7 +1153,7 @@ def create_app(
         if photo.status == "MATCHED":
             match = await repository.get_match_card_for_photo(user_id, photo.id)
         rejection = PhotoRejection.from_photo_status(
-            photo.status, photo.rejection_code, photo.rejection_message
+            photo.status, photo.rejection_code, photo.rejection_message, locale
         )
         return ApiResponse(
             data=TodayPhotoData(
@@ -1123,7 +1162,9 @@ def create_app(
                     id=photo.id,
                     status=photo.status,
                     image_url=photo.image_url,
-                    ai_title=photo.ai_title,
+                    ai_title=pick_text(
+                        photo.ai_title, getattr(photo, "ai_title_translations", None), locale
+                    ),
                     registered_at=photo.registered_at,
                     search_expires_at=photo.search_expires_at,
                     remaining_days=(
@@ -1153,6 +1194,7 @@ def create_app(
         photo_id: UUID,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
         repository: Annotated[HomeRepository, Depends(get_home_repository)],
+        locale: RequestLocale,
     ) -> ApiResponse[TodayPhoto]:
         user_id = authenticated_user_id(claims)
         photo = await repository.get_photo(photo_id)
@@ -1166,14 +1208,16 @@ def create_app(
             else None
         )
         rejection = PhotoRejection.from_photo_status(
-            photo.status, photo.rejection_code, photo.rejection_message
+            photo.status, photo.rejection_code, photo.rejection_message, locale
         )
         return ApiResponse(
             data=TodayPhoto(
                 id=photo.id,
                 status=photo.status,
                 image_url=photo.image_url,
-                ai_title=photo.ai_title,
+                ai_title=pick_text(
+                    photo.ai_title, getattr(photo, "ai_title_translations", None), locale
+                ),
                 registered_at=photo.registered_at,
                 search_expires_at=photo.search_expires_at,
                 remaining_days=(
@@ -1255,6 +1299,7 @@ def create_app(
     )
     async def list_moments(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[HomeRepository, Depends(get_home_repository)],
         photo_status: Annotated[
             str,
@@ -1310,7 +1355,7 @@ def create_app(
                     MomentPhoto(
                         photo_id=photo.photo_id,
                         image_url=photo.image_url,
-                        ai_title=photo.ai_title,
+                        ai_title=pick_text(photo.ai_title, photo.ai_title_translations, locale),
                         status=photo.status,
                         registered_at=photo.registered_at,
                         search_expires_at=photo.search_expires_at,
@@ -1346,6 +1391,7 @@ def create_app(
     )
     async def get_monthly_moment_summary(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[HomeRepository, Depends(get_home_repository)],
         month: Annotated[
             str | None,
@@ -1397,9 +1443,11 @@ def create_app(
         scene_counts = features.get("scene")
         if scene_counts:
             top_scene = min(scene_counts, key=lambda tag: (-scene_counts[tag], tag))
-            summary_text = f"이번 달에는 ‘{top_scene}’ 장면을 가장 많이 담았어요."
+            summary_text = monthly_summary(
+                "top_scene", locale, scene=feature_label(top_scene, locale)
+            )
         else:
-            summary_text = "이번 달에 담은 장면의 특징을 분석했어요." if analyzed else None
+            summary_text = monthly_summary("analyzed", locale) if analyzed else None
         return ApiResponse(data=MonthlyMomentSummaryData(
             summary_text=summary_text,
             month=start.isoformat()[:7],
@@ -1410,6 +1458,10 @@ def create_app(
             registration_hours=dict(hours),
             peak_registration_time_range=peak_time_range,
             feature_counts=dict(features),
+            feature_labels={
+                feature: {tag: feature_label(tag, locale) for tag in tags}
+                for feature, tags in features.items()
+            },
             feature_percentages={
                 feature: {
                     tag: round(count * 100 / photos_by_feature[feature])
@@ -1428,12 +1480,16 @@ def create_app(
     )
     async def get_next_unviewed_match(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[HomeRepository, Depends(get_home_repository)],
     ) -> ApiResponse[UnviewedMatchData]:
         row, count = await repository.get_next_unviewed_match(
             authenticated_user_id(claims), datetime.now(ZoneInfo("Asia/Seoul")).date()
         )
-        match = UnviewedMatch(**row.__dict__) if row else None
+        match = UnviewedMatch(**{
+            **row.__dict__,
+            "ai_title": pick_text(row.ai_title, row.ai_title_translations, locale),
+        }) if row else None
         return ApiResponse(data=UnviewedMatchData(match=match, unviewed_match_count=count))
 
     @app.patch(
@@ -1453,7 +1509,7 @@ def create_app(
             raise ApiError(404, "MATCH_NOT_FOUND", "매칭을 찾을 수 없습니다.")
         return ApiResponse(data=ViewedMatchData(match_id=match_id, viewed_at=viewed_at))
 
-    def match_detail_data(row: MatchDetailRow) -> MatchDetailData:
+    def match_detail_data(row: MatchDetailRow, locale: str = "ko") -> MatchDetailData:
         return MatchDetailData(
             id=row.match_id,
             my_photo=MatchedPhoto(
@@ -1468,8 +1524,10 @@ def create_app(
                 registered_at=row.partner_registered_at,
                 deleted=row.partner_deleted,
             ),
-            partner=MatchPartner(id=row.partner_id, nickname=row.partner_nickname),
-            explanation=row.explanation,
+            partner=MatchPartner(
+                id=row.partner_id, nickname=display_text(row.partner_nickname, locale)
+            ),
+            explanation=pick_text(row.explanation, row.explanation_translations, locale),
             similarity_scores=row.similarity_scores,
             distance_km=row.distance_km,
             matched_at=row.matched_at,
@@ -1487,12 +1545,13 @@ def create_app(
     async def get_match(
         match_id: UUID,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[HomeRepository, Depends(get_home_repository)],
     ) -> ApiResponse[MatchDetailData]:
         row = await repository.get_match_detail(authenticated_user_id(claims), match_id)
         if row is None:
             raise ApiError(404, "MATCH_NOT_FOUND", "매칭을 찾을 수 없습니다.")
-        return ApiResponse(data=match_detail_data(row))
+        return ApiResponse(data=match_detail_data(row, locale))
 
     @app.put(
         "/v1/matches/{match_id}/rating",
@@ -1740,6 +1799,7 @@ def create_app(
     )
     async def list_blocked_users(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[SafetyRepository, Depends(get_safety_repository)],
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
@@ -1757,7 +1817,7 @@ def create_app(
                     BlockedUser(
                         user=PublicUser(
                             id=row.user_id,
-                            nickname=row.nickname,
+                            nickname=display_text(row.nickname, locale),
                             profile_image_url=row.profile_image_url,
                         ),
                         blocked_at=row.blocked_at,
@@ -1798,12 +1858,12 @@ def create_app(
     ) -> None:
         await repository.unblock(authenticated_user_id(claims), user_id)
 
-    def notification_data(notification: Notification) -> NotificationData:
+    def notification_data(notification: Notification, locale: str = "ko") -> NotificationData:
         return NotificationData(
             id=notification.id,
             type=notification.type,
-            title=notification.title,
-            message=notification.message,
+            title=notification_text(notification.title, locale),
+            message=notification_text(notification.message, locale),
             target_type=notification.target_type,
             target_id=notification.target_id,
             is_read=notification.read_at is not None,
@@ -1819,6 +1879,7 @@ def create_app(
     )
     async def list_notifications(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[NotificationRepository, Depends(get_notification_repository)],
         unread_only: bool = False,
         size: Annotated[int, Query(ge=1, le=50)] = 20,
@@ -1840,7 +1901,7 @@ def create_app(
             data=NotificationListData(
                 items=[
                     NotificationListItemData(
-                        **notification_data(item).model_dump(),
+                        **notification_data(item, locale).model_dump(),
                         my_image_url=my_image_url,
                         partner_image_url=partner_image_url,
                     )
@@ -1862,10 +1923,11 @@ def create_app(
     async def mark_notification_read(
         notification_id: UUID,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[NotificationRepository, Depends(get_notification_repository)],
     ) -> ApiResponse[NotificationData]:
         item = await repository.mark_read(authenticated_user_id(claims), notification_id)
-        return ApiResponse(data=notification_data(item))
+        return ApiResponse(data=notification_data(item, locale))
 
     @app.patch(
         "/v1/notifications/read-all",
@@ -1895,13 +1957,13 @@ def create_app(
     ) -> None:
         await repository.delete(authenticated_user_id(claims), notification_id)
 
-    def postcard_data(row: PostcardRow) -> PostcardData:
+    def postcard_data(row: PostcardRow, locale: str = "ko") -> PostcardData:
         return PostcardData(
             id=row.id,
             match_id=row.match_id,
             sender=PostcardUser(id=row.sender_id, nickname=row.sender_nickname),
             receiver=PostcardUser(id=row.receiver_id, nickname=row.receiver_nickname),
-            content=row.content,
+            content=display_text(row.content, locale),
             is_read=row.read_at is not None,
             read_at=row.read_at,
             sent_at=row.sent_at,
@@ -1929,6 +1991,7 @@ def create_app(
         match_id: UUID,
         request: SendPostcardRequest,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
         idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
     ) -> ApiResponse[PostcardData]:
@@ -1938,11 +2001,11 @@ def create_app(
         row = await repository.send(
             authenticated_user_id(claims), match_id, content, idempotency_key
         )
-        return ApiResponse(data=postcard_data(row))
+        return ApiResponse(data=postcard_data(row, locale))
 
     async def postcard_list(
         mailbox: str, user_id: UUID, repository: PostcardRepository, size: int, cursor: str | None,
-        *, hidden: bool, match_id: UUID | None,
+        *, hidden: bool, match_id: UUID | None, locale: str = "ko",
     ) -> ApiResponse[PostcardListData]:
         rows = await repository.list(
             user_id, mailbox=mailbox, size=size, cursor=decode_cursor(cursor),
@@ -1953,7 +2016,7 @@ def create_app(
         next_cursor = encode_cursor(page[-1].sent_at, page[-1].id) if has_next and page else None
         return ApiResponse(
             data=PostcardListData(
-                items=[postcard_data(row) for row in page],
+                items=[postcard_data(row, locale) for row in page],
                 total_count=await repository.count(
                     user_id, mailbox=mailbox, hidden=hidden, match_id=match_id
                 ),
@@ -1971,6 +2034,7 @@ def create_app(
     )
     async def list_received_postcards(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
@@ -1979,7 +2043,7 @@ def create_app(
     ) -> ApiResponse[PostcardListData]:
         return await postcard_list(
             "received", authenticated_user_id(claims), repository, size, cursor,
-            hidden=hidden, match_id=match_id,
+            hidden=hidden, match_id=match_id, locale=locale,
         )
 
     @app.get(
@@ -1991,6 +2055,7 @@ def create_app(
     )
     async def list_sent_postcards(
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
         size: Annotated[int, Query(ge=1, le=50)] = 20,
         cursor: str | None = None,
@@ -1999,7 +2064,7 @@ def create_app(
     ) -> ApiResponse[PostcardListData]:
         return await postcard_list(
             "sent", authenticated_user_id(claims), repository, size, cursor,
-            hidden=hidden, match_id=match_id,
+            hidden=hidden, match_id=match_id, locale=locale,
         )
 
     @app.get(
@@ -2012,10 +2077,13 @@ def create_app(
     async def get_postcard(
         postcard_id: UUID,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
     ) -> ApiResponse[PostcardData]:
         return ApiResponse(
-            data=postcard_data(await repository.get(authenticated_user_id(claims), postcard_id))
+            data=postcard_data(
+                await repository.get(authenticated_user_id(claims), postcard_id), locale
+            )
         )
 
     @app.delete(
@@ -2062,11 +2130,12 @@ def create_app(
     async def mark_postcard_read(
         postcard_id: UUID,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[PostcardRepository, Depends(get_postcard_repository)],
     ) -> ApiResponse[PostcardData]:
         return ApiResponse(
             data=postcard_data(
-                await repository.mark_read(authenticated_user_id(claims), postcard_id)
+                await repository.mark_read(authenticated_user_id(claims), postcard_id), locale
             )
         )
 
@@ -2087,11 +2156,16 @@ def create_app(
         status_code=status.HTTP_204_NO_CONTENT,
         tags=["Notifications"],
         summary="기기 푸시 토큰 등록",
-        description="푸시 알림 발송에 사용할 iOS 또는 Android 기기 토큰을 등록하거나 갱신합니다.",
+        description=(
+            "푸시 알림 발송에 사용할 iOS 또는 Android 기기 토큰을 등록하거나 갱신합니다. "
+            "이미 등록된 토큰이면 새로 만들지 않고 사용자·platform·locale만 갱신합니다. "
+            "푸시 언어는 사용자가 아니라 토큰마다 저장하므로 기기마다 다른 언어를 쓸 수 있습니다."
+        ),
     )
     async def register_device_token(
         request: DeviceTokenRequest,
         claims: Annotated[TokenClaims, Depends(require_access_token)],
+        locale: RequestLocale,
         repository: Annotated[
             NotificationPreferenceRepository,
             Depends(get_notification_preference_repository),
@@ -2100,7 +2174,11 @@ def create_app(
         token = request.token.strip()
         if not token:
             raise ApiError(422, "INVALID_DEVICE_TOKEN", "기기 토큰을 입력해주세요.")
-        await repository.register_device(authenticated_user_id(claims), token, request.platform)
+        await repository.register_device(
+            authenticated_user_id(claims), token, request.platform,
+            # 본문 locale이 있으면 그 값(모르는 값은 ko), 없으면 Accept-Language(없으면 ko).
+            locale=(normalize_locale(request.locale) or "ko") if request.locale else locale,
+        )
 
     @app.delete(
         "/v1/device-tokens",

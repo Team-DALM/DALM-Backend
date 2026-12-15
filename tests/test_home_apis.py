@@ -739,6 +739,7 @@ def test_monthly_summary_counts_actual_tags_and_seoul_hours() -> None:
         "peak_registration_time_range": {"start_time": "21:00", "end_time": "24:00"},
         "feature_counts": {"scene": {"창가": 1}},
         "feature_percentages": {"scene": {"창가": 100}},
+        "feature_labels": {"scene": {"창가": "창가"}},
     }
 
 

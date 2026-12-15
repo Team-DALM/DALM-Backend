@@ -35,8 +35,9 @@ class FakeRepository:
             quiet_end=None,
         )
 
-    async def register_device(self, user_id, token, platform):
+    async def register_device(self, user_id, token, platform, *, locale="ko"):
         self.device = (user_id, token, platform)
+        self.device_locale = locale
 
     async def unregister_device(self, user_id, token):
         if self.device and self.device[:2] == (user_id, token):
@@ -73,6 +74,24 @@ def test_register_device_token():
     )
     assert response.status_code == 204
     assert repository.device == (USER_ID, "fcm-token", "IOS")
+    assert repository.device_locale == "ko"
+
+
+def test_register_device_token_locale_prefers_body_then_accept_language():
+    client, headers, repository = make_client()
+    body = {"token": "fcm-token", "platform": "ANDROID"}
+    client.post("/v1/device-tokens", headers={**headers, "Accept-Language": "ja"}, json=body)
+    assert repository.device_locale == "ja"
+    client.post(
+        "/v1/device-tokens", headers={**headers, "Accept-Language": "ja"},
+        json={**body, "locale": "en"},
+    )
+    assert repository.device_locale == "en"
+    client.post("/v1/device-tokens", headers={**headers, "Accept-Language": "fr"}, json=body)
+    assert repository.device_locale == "ko"
+    response = client.post("/v1/device-tokens", headers=headers, json={**body, "locale": "fr"})
+    assert response.status_code == 204
+    assert repository.device_locale == "ko"
 
 
 def test_unregister_device_is_scoped_to_the_authenticated_owner():

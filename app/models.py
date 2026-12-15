@@ -89,6 +89,8 @@ class Photo(Base):
     image_variants: Mapped[dict[str, dict] | None] = mapped_column(JSONB)
     checksum: Mapped[str | None] = mapped_column(String(64))
     ai_title: Mapped[str | None] = mapped_column(String(100))
+    # AI 제목의 언어별 문구 {"en": ..., "ja": ...}. ai_title은 한국어 원문이다.
+    ai_title_translations: Mapped[dict[str, str] | None] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(20), index=True)
     registered_date: Mapped[date] = mapped_column(Date, index=True)
     registered_at: Mapped[datetime] = mapped_column(
@@ -213,6 +215,8 @@ class Match(Base):
 
     id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4)
     explanation: Mapped[str] = mapped_column(Text)
+    # 닮은 이유 문장의 언어별 문구 {"en": ..., "ja": ...}. explanation은 한국어 원문이다.
+    explanation_translations: Mapped[dict[str, str] | None] = mapped_column(JSONB)
     similarity_scores: Mapped[dict[str, float] | None] = mapped_column(JSONB)
     matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -333,6 +337,8 @@ class DeviceToken(Base):
     )
     token: Mapped[str] = mapped_column(String(512), unique=True)
     platform: Mapped[str] = mapped_column(String(10))
+    # 이 기기로 보내는 푸시 알림 언어(ko·en·ja).
+    locale: Mapped[str] = mapped_column(String(5), default="ko", server_default="ko")
     last_used_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

@@ -1,10 +1,16 @@
 from datetime import date as Date
 from datetime import datetime
 from enum import StrEnum
-from typing import Generic, Literal, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
+
+from app.i18n import rejection_message
+
+AI_TEXT_LOCALE_NOTE = (
+    "Accept-Language가 en·ja이고 그 언어 문구가 저장돼 있으면 그 언어로, 없으면 한국어 원문으로 준다"
+)
 
 T = TypeVar("T")
 
@@ -162,18 +168,18 @@ class PhotoRejection(BaseModel):
     """사진 검증 거절 사유."""
 
     code: str = Field(description="프론트 분기 처리용 거절 코드")
-    message: str = Field(description="사용자에게 표시할 거절 사유")
+    message: str = Field(description="사용자에게 표시할 거절 사유. Accept-Language(ko·en·ja) 언어로 준다")
 
     @classmethod
     def from_photo_status(
-        cls, status: str, code: str | None, message: str | None
+        cls, status: str, code: str | None, message: str | None, locale: str = "ko"
     ) -> "PhotoRejection | None":
         if status != "REJECTED":
             return None
         # Older timeout/worker failures stored a message without a code.
         return cls(
             code=code or "VALIDATION_FAILED",
-            message=message or "사진을 확인하지 못했습니다. 잠시 후 다시 등록해주세요.",
+            message=rejection_message(code or "VALIDATION_FAILED", message, locale),
         )
 
 
@@ -273,7 +279,9 @@ class TodayPhoto(BaseModel):
     id: UUID = Field(description="사진 고유 ID")
     status: str = Field(description="사진 처리 상태")
     image_url: str = Field(description="내 사진 이미지 URL")
-    ai_title: str | None = Field(default=None, description="AI가 생성한 사진 제목")
+    ai_title: str | None = Field(
+        default=None, description=f"AI가 생성한 사진 제목. {AI_TEXT_LOCALE_NOTE}"
+    )
     registered_at: datetime = Field(description="사진 등록 시각")
     search_expires_at: datetime | None = Field(
         default=None,
@@ -326,7 +334,9 @@ class MomentPhoto(BaseModel):
 
     photo_id: UUID = Field(description="사진 고유 ID")
     image_url: str = Field(description="사진 이미지 URL")
-    ai_title: str | None = Field(default=None, description="AI가 생성한 사진 제목")
+    ai_title: str | None = Field(
+        default=None, description=f"AI가 생성한 사진 제목. {AI_TEXT_LOCALE_NOTE}"
+    )
     search_candidate_count: int | None = Field(default=None, ge=0, description="최근 탐색 실행에서 비교한 후보 수")
     status: str = Field(description="사진 처리 상태")
     registered_at: datetime = Field(description="사진 등록 시각")
@@ -377,7 +387,9 @@ class PeakRegistrationTimeRange(BaseModel):
 
 class MonthlyMomentSummaryData(BaseModel):
     month: str = Field(description="조회 월 (YYYY-MM)")
-    summary_text: str | None = Field(description="AI 이미지 태그를 바탕으로 만든 월별 요약 문장")
+    summary_text: str | None = Field(
+        description="AI 이미지 태그로 서버가 조립한 월별 요약 문장. Accept-Language(ko·en·ja) 언어로 준다"
+    )
     photo_count: int = Field(ge=0, description="해당 월에 등록하고 검증을 통과한 사진 수")
     matched_count: int = Field(ge=0, description="해당 월에 등록한 사진 중 숨기지 않은 발견 순간 수")
     received_postcard_count: int = Field(ge=0, description="해당 월에 받은 엽서함에 도착한 엽서 수")
@@ -386,9 +398,19 @@ class MonthlyMomentSummaryData(BaseModel):
     peak_registration_time_range: PeakRegistrationTimeRange | None = Field(
         description="한국 시간 기준 등록 수가 가장 많은 3시간 구간. 동률이면 가장 이른 구간, 사진이 없으면 null"
     )
-    feature_counts: dict[str, dict[str, int]] = Field(description="이미지 특징별 태그 등장 사진 수")
+    feature_counts: dict[str, dict[str, int]] = Field(
+        description="이미지 특징별 태그 등장 사진 수. 태그 키는 언어와 상관없이 항상 한국어 단어"
+    )
     feature_percentages: dict[str, dict[str, int]] = Field(
         description="이미지 특징별 태그가 등장한 사진의 비율 (같은 특징에 태그가 있는 사진 기준, 0~100)"
+    )
+    feature_labels: dict[str, dict[str, str]] = Field(
+        default_factory=dict,
+        description=(
+            "feature_counts와 같은 {갈래: {한국어 태그: 표시 이름}}. 표시 이름은 Accept-Language(ko·en·ja) "
+            "언어이고, 번역이 없으면 한국어 태그를 그대로 준다"
+        ),
+        examples=[{"mood": {"차분한": "calm"}, "scene": {"골목": "alley"}}],
     )
 
 
@@ -399,7 +421,10 @@ class UnviewedMatch(BaseModel):
     my_photo_id: UUID = Field(description="매칭에 사용된 내 사진 고유 ID")
     my_image_url: str = Field(description="내 사진 이미지 URL")
     partner_image_url: str = Field(description="매칭된 상대 사진 이미지 URL")
-    ai_title: str | None = Field(default=None, description="AI가 생성한 매칭 제목")
+    ai_title: str | None = Field(
+        default=None,
+        description=f"AI가 생성한 매칭 제목(매칭 설명 문장과 같은 값). {AI_TEXT_LOCALE_NOTE}",
+    )
     matched_at: datetime = Field(description="매칭 성사 시각")
     distance_km: int | None = Field(default=None, ge=0, description="양쪽이 공유한 대략적 위치 간 거리")
 
@@ -525,7 +550,7 @@ class MatchDetailData(BaseModel):
     my_photo: MatchedPhoto = Field(description="매칭에 참여한 내 사진")
     partner_photo: MatchedPhoto = Field(description="매칭된 상대 사진")
     partner: MatchPartner | None = Field(description="매칭 상대 정보. 탈퇴한 경우 null")
-    explanation: str = Field(description="두 사진이 매칭된 이유")
+    explanation: str = Field(description=f"두 사진이 매칭된 이유. {AI_TEXT_LOCALE_NOTE}")
     similarity_scores: dict[str, float] | None = Field(
         default=None, description="매칭 당시 특징별 유사도와 저장된 종합 점수(overall) (0~1)"
     )
@@ -673,6 +698,13 @@ class DeviceTokenRequest(DeviceTokenRemovalRequest):
     """푸시 알림 기기 토큰 등록 요청."""
 
     platform: Literal["IOS", "ANDROID"] = Field(description="기기 운영체제")
+    locale: Literal["ko", "en", "ja"] | None = Field(
+        default=None,
+        description=(
+            "이 기기로 보낼 푸시 알림 언어. 생략하면 요청의 Accept-Language로 정하고, "
+            "그것도 없으면 ko. 앱 언어를 바꾸면 토큰을 다시 등록한다"
+        ),
+    )
 
 
 class NotificationSettingsData(BaseModel):
@@ -729,6 +761,14 @@ class PhotoEmbeddingResultRequest(BaseModel):
     color: list[float] = Field(min_length=1, description="색감 임베딩")
     mood: list[float] = Field(min_length=1, description="분위기 임베딩")
     labels: dict[str, list[str]] = Field(default_factory=dict, description="설명용 특징 라벨")
+    ai_title_translations: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "ai_title의 언어별 문구 {\"en\": ..., \"ja\": ...}. 선택. en·ja 외 키, 빈 문자열, "
+            "100자 초과 값은 무시한다. ai_title(한국어 원문)과 함께 보낸다"
+        ),
+        examples=[{"en": "Alley in the Afterglow", "ja": "夕焼けがにじむ路地"}],
+    )
     model_name: str = Field(min_length=1, max_length=100, description="임베딩 모델 이름")
     model_version: str = Field(min_length=1, max_length=50, description="임베딩 모델 버전")
 
@@ -738,6 +778,13 @@ class MatchExplanationResultRequest(BaseModel):
 
     worker_id: str = Field(min_length=1, max_length=100, description="작업을 선점한 워커 식별자")
     explanation: str = Field(min_length=1, max_length=200, description="닮은 이유 문장")
+    explanation_translations: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "explanation의 언어별 문구 {\"en\": ..., \"ja\": ...}. 선택. en·ja 외 키, 빈 문자열, "
+            "200자 초과 값은 무시한다. source가 VLM일 때만 저장한다"
+        ),
+    )
     source: Literal["VLM", "TEMPLATE"] = Field(description="VLM이 쓴 문장인지, 템플릿 대체 문장인지")
     fallback_reason: str | None = Field(default=None, max_length=50, description="템플릿으로 대체한 이유")
     llm_model: str | None = Field(default=None, max_length=100, description="문장을 쓴 VLM 모델")

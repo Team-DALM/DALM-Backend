@@ -97,6 +97,7 @@ class MatchExplanationJobRepository:
         source: str,
         model_name: str,
         model_version: str,
+        explanation_translations: dict[str, str] | None = None,
     ) -> MatchExplanationJob:
         job = await self._locked_job(job_id, worker_id, completed_ok=True)
         if job.status == "COMPLETED":
@@ -105,6 +106,7 @@ class MatchExplanationJobRepository:
             match = await self._session.get(Match, job.match_id, with_for_update=True)
             if match is not None:
                 match.explanation = explanation
+                match.explanation_translations = explanation_translations
         job.status = "COMPLETED"
         job.result_source = source
         job.model_name = model_name

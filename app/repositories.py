@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.errors import ApiError
+from app.i18n import REJECTION_MESSAGES as I18N_REJECTION_MESSAGES
 from app.models import (
     Block,
     DeviceToken,
@@ -219,7 +220,8 @@ class UserRepository:
             update(Photo).where(Photo.user_id == user_id, Photo.status != "DELETED")
             .values(
                 status="DELETED", deleted_at=now, purge_available_at=now,
-                latitude_cell=None, longitude_cell=None, ai_title=None, checksum=None,
+                latitude_cell=None, longitude_cell=None, ai_title=None, ai_title_translations=None,
+                checksum=None,
                 search_candidate_count=None, rejection_code=None, rejection_message=None,
             )
         )
@@ -281,6 +283,7 @@ class MatchCardRow:
     matched_at: datetime
     distance_km: int | None = None
     viewed_at: datetime | None = None
+    ai_title_translations: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -296,6 +299,7 @@ class MomentRow:
     hidden: bool
     postcard_permission: str | None
     search_candidate_count: int | None = None
+    ai_title_translations: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -325,6 +329,7 @@ class MatchDetailRow:
     postcard_permission: str
     similarity_scores: dict[str, float] | None = None
     distance_km: int | None = None
+    explanation_translations: dict[str, str] | None = None
 
 
 def resolve_postcard_permission(
@@ -1020,16 +1025,19 @@ class NotificationPreferenceRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def register_device(self, user_id: UUID, token: str, platform: str) -> None:
+    async def register_device(
+        self, user_id: UUID, token: str, platform: str, *, locale: str = "ko"
+    ) -> None:
         item = (
             await self._session.execute(select(DeviceToken).where(DeviceToken.token == token))
         ).scalar_one_or_none()
         if item is None:
-            item = DeviceToken(user_id=user_id, token=token, platform=platform)
+            item = DeviceToken(user_id=user_id, token=token, platform=platform, locale=locale)
             self._session.add(item)
         else:
             item.user_id = user_id
             item.platform = platform
+            item.locale = locale
             item.last_used_at = datetime.now(UTC)
         await self._session.commit()
 
@@ -1257,6 +1265,7 @@ class HomeRepository:
         photo.deleted_at = datetime.now(UTC)
         photo.purge_available_at = photo.deleted_at
         photo.ai_title = None
+        photo.ai_title_translations = None
         photo.checksum = None
         photo.search_candidate_count = None
         photo.rejection_code = None
@@ -1280,6 +1289,7 @@ class HomeRepository:
                 partner_photo.c.latitude_cell,
                 partner_photo.c.longitude_cell,
                 mine.viewed_at,
+                Match.explanation_translations,
             )
             .join(mine, mine.match_id == Match.id)
             .join(Photo, Photo.id == mine.photo_id)
@@ -1298,7 +1308,8 @@ class HomeRepository:
         if row is None:
             return None
         return MatchCardRow(
-            *row[:6], distance_km=approximate_distance_km(*row[6:10]), viewed_at=row[10]
+            *row[:6], distance_km=approximate_distance_km(*row[6:10]), viewed_at=row[10],
+            ai_title_translations=row[11],
         )
 
     async def list_searching_photos(
@@ -1398,6 +1409,7 @@ class HomeRepository:
                 .limit(1)
                 .scalar_subquery(),
                 Photo.search_candidate_count,
+                Photo.ai_title_translations,
             )
             .outerjoin(
                 participant,
@@ -1438,6 +1450,7 @@ class HomeRepository:
                 matched_at=row[7],
                 hidden=row[8] is not None,
                 search_candidate_count=row[13],
+                ai_title_translations=row[14],
                 postcard_permission=(
                     resolve_postcard_permission(
                         blocked=bool(row[11]),
@@ -1558,6 +1571,7 @@ class HomeRepository:
                     my_photo.longitude_cell,
                     partner_photo.latitude_cell,
                     partner_photo.longitude_cell,
+                    Match.explanation_translations,
                 )
                 .join(mine, and_(mine.match_id == Match.id, mine.user_id == user_id))
                 .join(partner, and_(partner.match_id == Match.id, partner.user_id != user_id))
@@ -1585,6 +1599,7 @@ class HomeRepository:
             matched_at=row[12],
             hidden=row[13] is not None,
             similarity_scores=row[16],
+            explanation_translations=row[21],
             distance_km=approximate_distance_km(*row[17:21]) if row[4] is None and row[8] is None and not row[14] else None,
             postcard_permission=resolve_postcard_permission(
                 blocked=bool(row[14]),
@@ -1650,6 +1665,7 @@ class HomeRepository:
                 Photo.longitude_cell,
                 partner_photo.c.latitude_cell,
                 partner_photo.c.longitude_cell,
+                Match.explanation_translations,
             )
             .join(mine, mine.match_id == Match.id)
             .join(Photo, Photo.id == mine.photo_id)
@@ -1675,7 +1691,12 @@ class HomeRepository:
             .where(*filters)
         )
         count = int((await self._session.execute(count_query)).scalar_one())
-        return (MatchCardRow(*row[:6], approximate_distance_km(*row[6:10])) if row else None, count)
+        return (
+            MatchCardRow(
+                *row[:6], approximate_distance_km(*row[6:10]), ai_title_translations=row[10]
+            ) if row else None,
+            count,
+        )
 
     async def mark_match_viewed(self, user_id: UUID, match_id: UUID) -> datetime | None:
         participant_filter = (
@@ -1699,17 +1720,8 @@ class HomeRepository:
         return result.scalar_one_or_none()
 
 
-REJECTION_MESSAGES = {
-    "TOO_BLURRY": "사진이 너무 흐립니다.",
-    "TOO_DARK": "사진이 너무 어둡습니다.",
-    "SCREENSHOT": "스크린샷이나 메신저 캡처는 등록할 수 없습니다.",
-    "TEXT_DOMINANT": "문자 위주의 사진은 등록할 수 없습니다.",
-    "QR_OR_BARCODE": "QR 코드나 바코드가 포함된 사진은 등록할 수 없습니다.",
-    "SENSITIVE_INFORMATION": "민감한 개인정보가 포함된 사진은 등록할 수 없습니다.",
-    "SEXUAL_OR_VIOLENT": "안전 정책에 맞지 않는 사진입니다.",
-    "ADVERTISEMENT": "광고 또는 홍보성 사진은 등록할 수 없습니다.",
-    "DUPLICATE_PHOTO": "이미 등록한 사진입니다.",
-}
+# 한국어 원문은 app.i18n 한 곳에서 관리한다(응답 때 요청 언어로 바꿈).
+REJECTION_MESSAGES = {code: texts["ko"] for code, texts in I18N_REJECTION_MESSAGES.items()}
 
 
 class PhotoValidationRepository:

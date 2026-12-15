@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Any, Generic, Literal, TypeVar
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.i18n import rejection_message
 
@@ -697,13 +697,19 @@ class DeviceTokenRemovalRequest(BaseModel):
 class DeviceTokenRequest(DeviceTokenRemovalRequest):
     """푸시 알림 기기 토큰 등록 요청."""
 
+    # 앱 버전마다 보내는 필드가 다를 수 있어 모르는 필드는 거부하지 않고 무시한다.
+    model_config = ConfigDict(extra="ignore")
+
     platform: Literal["IOS", "ANDROID"] = Field(description="기기 운영체제")
-    locale: Literal["ko", "en", "ja"] | None = Field(
+    locale: str | None = Field(
         default=None,
+        max_length=35,
         description=(
-            "이 기기로 보낼 푸시 알림 언어. 생략하면 요청의 Accept-Language로 정하고, "
-            "그것도 없으면 ko. 앱 언어를 바꾸면 토큰을 다시 등록한다"
+            "이 기기로 보낼 푸시 알림 언어(ko, en, ja). 앱의 화면 언어를 보낸다. "
+            "생략하면 요청의 Accept-Language로 정하고, 그것도 없으면 ko. "
+            "그 밖의 값은 ko로 저장한다. 같은 토큰을 다시 보내면 언어와 platform만 갱신한다"
         ),
+        json_schema_extra={"examples": ["ko", "en", "ja"]},
     )
 
 

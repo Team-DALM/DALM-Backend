@@ -2156,7 +2156,11 @@ def create_app(
         status_code=status.HTTP_204_NO_CONTENT,
         tags=["Notifications"],
         summary="기기 푸시 토큰 등록",
-        description="푸시 알림 발송에 사용할 iOS 또는 Android 기기 토큰을 등록하거나 갱신합니다.",
+        description=(
+            "푸시 알림 발송에 사용할 iOS 또는 Android 기기 토큰을 등록하거나 갱신합니다. "
+            "이미 등록된 토큰이면 새로 만들지 않고 사용자·platform·locale만 갱신합니다. "
+            "푸시 언어는 사용자가 아니라 토큰마다 저장하므로 기기마다 다른 언어를 쓸 수 있습니다."
+        ),
     )
     async def register_device_token(
         request: DeviceTokenRequest,
@@ -2172,7 +2176,8 @@ def create_app(
             raise ApiError(422, "INVALID_DEVICE_TOKEN", "기기 토큰을 입력해주세요.")
         await repository.register_device(
             authenticated_user_id(claims), token, request.platform,
-            locale=normalize_locale(request.locale) or locale,
+            # 본문 locale이 있으면 그 값(모르는 값은 ko), 없으면 Accept-Language(없으면 ko).
+            locale=(normalize_locale(request.locale) or "ko") if request.locale else locale,
         )
 
     @app.delete(

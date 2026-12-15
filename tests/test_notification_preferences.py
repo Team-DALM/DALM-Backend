@@ -90,7 +90,8 @@ def test_register_device_token_locale_prefers_body_then_accept_language():
     client.post("/v1/device-tokens", headers={**headers, "Accept-Language": "fr"}, json=body)
     assert repository.device_locale == "ko"
     response = client.post("/v1/device-tokens", headers=headers, json={**body, "locale": "fr"})
-    assert response.status_code == 422
+    assert response.status_code == 204
+    assert repository.device_locale == "ko"
 
 
 def test_unregister_device_is_scoped_to_the_authenticated_owner():

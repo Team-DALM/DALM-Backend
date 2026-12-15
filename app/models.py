@@ -74,15 +74,6 @@ class UserTerm(Base):
     agreed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class PhotoStatus(StrEnum):
-    VALIDATING = "VALIDATING"
-    REJECTED = "REJECTED"
-    SEARCHING = "SEARCHING"
-    MATCHED = "MATCHED"
-    EXPIRED = "EXPIRED"
-    DELETED = "DELETED"
-
-
 class Photo(Base):
     __tablename__ = "photos"
     __table_args__ = (UniqueConstraint("user_id", "checksum"),)

@@ -155,6 +155,10 @@ ERROR_MESSAGES: dict[str, tuple[str, str]] = {
     "기기 토큰을 입력해주세요.": ("Enter a device token.", "デバイストークンを入力してください。"),
     "올바른 이미지 파일이 아닙니다.": ("This isn't a valid image file.", "有効な画像ファイルではありません。"),
     "사진 비율은 4:5여야 합니다.": ("Photos must have a 4:5 aspect ratio.", "写真の比率は4:5である必要があります。"),
+    "통계 API 키 인증에 실패했습니다.": (
+        "User statistics API key authentication failed.",
+        "ユーザー統計APIキーの認証に失敗しました。",
+    ),
     "내부 API 인증에 실패했습니다.": ("Internal API authentication failed.", "内部API認証に失敗しました。"),
     "신고 처리 인증에 실패했습니다.": ("Moderation authentication failed.", "通報処理の認証に失敗しました。"),
     "유효한 조회 월을 입력해주세요.": ("Enter a valid month.", "有効な月を入力してください。"),

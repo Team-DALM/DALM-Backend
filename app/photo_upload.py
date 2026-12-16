@@ -13,7 +13,6 @@ FORMAT_CONTENT_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image
 # 목록 칸과 상세 화면용 축소본. 긴 변 기준 픽셀과 WebP 화질.
 # 화질 80~82는 이 크기에서 원본(화질 90)과 눈으로 구분하기 어려운 선이다.
 IMAGE_VARIANT_SPECS: dict[str, tuple[int, int]] = {"thumb": (400, 80), "medium": (1080, 82)}
-IMAGE_SIZES = ("thumb", "medium", "full")
 
 
 @dataclass(frozen=True, slots=True)

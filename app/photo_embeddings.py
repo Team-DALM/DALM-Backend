@@ -217,15 +217,3 @@ def _embedding_data(row: PhotoEmbedding) -> PhotoEmbeddingData:
         model_version=row.model_version,
     )
 
-
-async def extract_and_store_embedding(
-    store: PhotoEmbeddingStore,
-    provider: PhotoEmbeddingProvider,
-    *,
-    photo_id: UUID,
-    image: bytes,
-    content_type: str,
-) -> PhotoEmbeddingData:
-    embedding = await provider.extract(image, content_type=content_type)
-    await store.save(photo_id, embedding)
-    return embedding

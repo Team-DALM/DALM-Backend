@@ -151,7 +151,3 @@ class SignedUrlCache:
         while len(self._entries) > self._max_entries:
             self._entries.popitem(last=False)
         return url, reuse
-
-    def invalidate(self, key: str) -> None:
-        for cache_key in [item for item in self._entries if item[0] == key]:
-            del self._entries[cache_key]

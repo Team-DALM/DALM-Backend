@@ -1,6 +1,5 @@
 from dataclasses import dataclass
-from typing import Literal, Protocol
-from uuid import UUID
+from typing import Literal
 
 NotificationType = Literal[
     "VALIDATION_PASSED",
@@ -10,10 +9,6 @@ NotificationType = Literal[
     "SEARCH_EXPIRED",
     "SYSTEM",
 ]
-
-
-class NotificationWriter(Protocol):
-    async def create(self, **values): ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,21 +37,3 @@ TEMPLATES: dict[NotificationType, NotificationTemplate] = {
     "SYSTEM": NotificationTemplate("DALM 안내", "새로운 운영 안내가 있습니다.", "SYSTEM"),
 }
 
-
-async def create_event_notification(
-    writer: NotificationWriter,
-    *,
-    user_id: UUID,
-    type: NotificationType,
-    target_id: UUID | None = None,
-    message: str | None = None,
-):
-    template = TEMPLATES[type]
-    return await writer.create(
-        user_id=user_id,
-        type=type,
-        title=template.title,
-        message=message or template.message,
-        target_type=template.target_type,
-        target_id=target_id,
-    )

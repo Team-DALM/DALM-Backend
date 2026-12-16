@@ -7,7 +7,6 @@ from app.match_ranking import (
     MatchCandidate,
     MatchWeights,
     rank_candidates,
-    select_best_candidate,
 )
 
 
@@ -43,8 +42,8 @@ def test_ranking_is_deterministic_when_scores_are_equal():
     assert [item.photo_id for item in ranked] == [low_id, high_id]
 
 
-def test_select_best_candidate_returns_none_below_threshold():
-    assert select_best_candidate([MatchCandidate(uuid4(), scores(0.6))]) is None
+def test_rank_candidates_drops_candidates_below_threshold():
+    assert rank_candidates([MatchCandidate(uuid4(), scores(0.6))]) == []
 
 
 def test_scores_and_weights_validate_configuration():

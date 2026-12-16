@@ -10,36 +10,16 @@ from app.photo_embeddings import (
     MockPhotoEmbeddingProvider,
     PhotoEmbeddingData,
     build_candidate_query,
-    extract_and_store_embedding,
 )
 
 
-class FakeStore:
-    def __init__(self):
-        self.saved = None
-
-    async def save(self, photo_id, embedding):
-        self.saved = (photo_id, embedding)
-
-
-def test_mock_embedding_is_deterministic_normalized_and_stored():
-    photo_id = uuid4()
-    store = FakeStore()
+def test_mock_embedding_is_deterministic_and_normalized():
     provider = MockPhotoEmbeddingProvider(dimensions=6)
 
-    first = asyncio.run(
-        extract_and_store_embedding(
-            store,
-            provider,
-            photo_id=photo_id,
-            image=b"same-image",
-            content_type="image/webp",
-        )
-    )
+    first = asyncio.run(provider.extract(b"same-image", content_type="image/webp"))
     second = asyncio.run(provider.extract(b"same-image", content_type="image/webp"))
 
     assert first == second
-    assert store.saved == (photo_id, first)
     assert first.model_name == "dalm-mock-embedding"
     assert all(len(vector) == 6 for vector in _vectors(first))
     assert all(

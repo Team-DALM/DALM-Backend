@@ -100,10 +100,3 @@ def rank_candidates(
             )
     return sorted(ranked, key=lambda item: (-item.final_score, str(item.photo_id)))
 
-
-def select_best_candidate(
-    candidates: list[MatchCandidate],
-    **ranking_options,
-) -> RankedCandidate | None:
-    ranked = rank_candidates(candidates, **ranking_options)
-    return ranked[0] if ranked else None

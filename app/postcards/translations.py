@@ -17,10 +17,10 @@ from uuid import UUID
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ApiError
-from app.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, clean_translations
-from app.models import Postcard, PostcardTranslationJob
-from app.postcard_content import contains_profanity
+from app.core.errors import ApiError
+from app.core.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, clean_translations
+from app.db.models import Postcard, PostcardTranslationJob
+from app.postcards.content import contains_profanity
 
 TRANSLATION_MAX_LENGTH = 800
 

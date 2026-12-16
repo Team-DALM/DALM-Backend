@@ -4,7 +4,7 @@ from ipaddress import ip_address
 
 from redis.asyncio import Redis
 
-from app.errors import ApiError
+from app.core.errors import ApiError
 
 logger = logging.getLogger(__name__)
 

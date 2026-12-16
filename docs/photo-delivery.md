@@ -7,11 +7,11 @@
 
 | 항목 | 내용 | 위치 |
 | --- | --- | --- |
-| 업로드 입력 | JPEG·PNG·WEBP, 최대 30 MiB(`DALM_PHOTO_MAX_BYTES`), 최소 800×1000, 비율 4:5(±0.01) | `app/photo_upload.py`, `app/config.py` |
+| 업로드 입력 | JPEG·PNG·WEBP, 최대 30 MiB(`DALM_PHOTO_MAX_BYTES`), 최소 800×1000, 비율 4:5(±0.01) | `app/photos/upload.py`, `app/core/config.py` |
 | 저장 형식 | EXIF 회전을 적용한 뒤 RGB WebP(화질 90, method 6)로 다시 인코딩하고 EXIF를 지운다 | `process_photo` |
 | 리사이즈 | 없음. 해상도는 올린 그대로(예: 3000×3750 원본이면 그대로 저장) | — |
 | 저장 경로 | `photos/{user_id}/{photo_id}/original.webp`, 덮어쓰기 금지(`IfNoneMatch="*"`) | `app/main.py` `create_photo` |
-| 버킷 리전 | 코드는 `AWS_DEFAULT_REGION`을 그대로 쓰고 기본값·`.env.example` 모두 `ap-northeast-2`(서울). 운영 `.env` 값은 저장소에 없어 확인하지 못했다 → `aws s3api get-bucket-location --bucket <버킷>`으로 확인 필요 | `app/config.py`, `deploy/aws/.env.example` |
+| 버킷 리전 | 코드는 `AWS_DEFAULT_REGION`을 그대로 쓰고 기본값·`.env.example` 모두 `ap-northeast-2`(서울). 운영 `.env` 값은 저장소에 없어 확인하지 못했다 → `aws s3api get-bucket-location --bucket <버킷>`으로 확인 필요 | `app/core/config.py`, `deploy/aws/.env.example` |
 | 307 대상 URL | S3 SigV4 presigned GET, 유효 900초(`DALM_PHOTO_SIGNED_URL_TTL_SECONDS`), 요청마다 새로 서명 → URL이 매번 다름 | `get_photo_image` |
 | 307 응답 헤더 | `Cache-Control: no-store` | 같은 곳 |
 | 저장소 객체 헤더 | `Content-Type: image/webp`만. `Cache-Control` 없음 | `S3PhotoStorage.upload` |

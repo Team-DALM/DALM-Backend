@@ -9,13 +9,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.config import Settings
-from app.dependencies import get_notification_repository
-from app.errors import ApiError
+from app.api.dependencies import get_notification_repository
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
+from app.core.errors import ApiError
+from app.db.models import Block, MatchParticipant, Notification, Photo, Postcard, Report
+from app.db.repositories import NotificationRepository
 from app.main import create_app
-from app.models import Block, MatchParticipant, Notification, Photo, Postcard, Report
-from app.repositories import NotificationRepository
-from app.token_store import InMemoryRefreshTokenStore
 
 SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-notification-tests")
 USER_ID = UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")

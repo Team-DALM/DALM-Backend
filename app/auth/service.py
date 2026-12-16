@@ -1,11 +1,11 @@
 from typing import Protocol
 
-from app.apple import AppleClient
-from app.errors import ApiError
-from app.kakao import KakaoClient
-from app.models import User, UserStatus
+from app.auth.apple import AppleClient
+from app.auth.kakao import KakaoClient
+from app.auth.tokens import TokenService
+from app.core.errors import ApiError
+from app.db.models import User, UserStatus
 from app.schemas import AuthData, AuthUser
-from app.tokens import TokenService
 
 
 class UserStore(Protocol):

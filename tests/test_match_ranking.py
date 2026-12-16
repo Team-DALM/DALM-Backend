@@ -2,7 +2,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.match_ranking import (
+from app.matching.ranking import (
     FeatureScores,
     MatchCandidate,
     MatchWeights,

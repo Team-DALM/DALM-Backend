@@ -5,12 +5,12 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.apple import AppleClient
-from app.auth import AuthService
-from app.errors import ApiError
-from app.kakao import KakaoClient
-from app.photo_storage import PhotoStorage
-from app.repositories import (
+from app.auth.apple import AppleClient
+from app.auth.kakao import KakaoClient
+from app.auth.service import AuthService
+from app.auth.tokens import TokenClaims, TokenService
+from app.core.errors import ApiError
+from app.db.repositories import (
     HomeRepository,
     NotificationPreferenceRepository,
     NotificationRepository,
@@ -20,7 +20,7 @@ from app.repositories import (
     SafetyRepository,
     UserRepository,
 )
-from app.tokens import TokenClaims, TokenService
+from app.photos.storage import PhotoStorage
 
 bearer_scheme = HTTPBearer(auto_error=False)
 

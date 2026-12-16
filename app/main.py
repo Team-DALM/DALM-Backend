@@ -31,12 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.apple import AppleClient
-from app.auth import AuthService
-from app.cache import Cache
-from app.config import Settings
-from app.database import Database
-from app.dependencies import (
+from app.api.dependencies import (
     get_auth_service,
     get_home_repository,
     get_notification_preference_repository,
@@ -51,14 +46,25 @@ from app.dependencies import (
     get_user_repository,
     require_access_token,
 )
-from app.embedding_jobs import PhotoEmbeddingJobRepository, label_ko, orchestrate_match
-from app.errors import (
+from app.auth.apple import AppleClient
+from app.auth.kakao import KakaoClient
+from app.auth.service import AuthService
+from app.auth.token_store import (
+    InMemoryRefreshTokenStore,
+    RedisRefreshTokenStore,
+    RefreshTokenStore,
+)
+from app.auth.tokens import TokenClaims, TokenService
+from app.core.cache import Cache
+from app.core.config import Settings
+from app.core.database import Database
+from app.core.errors import (
     ApiError,
     api_error_handler,
     infrastructure_error_handler,
     request_validation_error_handler,
 )
-from app.i18n import (
+from app.core.i18n import (
     Locale,
     clean_translations,
     display_text,
@@ -70,32 +76,9 @@ from app.i18n import (
     request_locale,
     resolve_locale,
 )
-from app.kakao import KakaoClient
-from app.match_explanations import MatchExplanationJobRepository
-from app.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation, Postcard, Report
-from app.nickname import (
-    NICKNAME_MAX_LENGTH,
-    NICKNAME_MIN_LENGTH,
-    NICKNAME_RULE_DESCRIPTION,
-    nickname_characters_allowed,
-    normalize_nickname,
-)
-from app.photo_embeddings import PhotoEmbeddingData
-from app.photo_storage import (
-    PhotoStorage,
-    S3PhotoStorage,
-    SignedUrlCache,
-    UnconfiguredPhotoStorage,
-)
-from app.photo_upload import process_photo, variant_storage_key
-from app.postcard_translations import (
-    PostcardTranslationJobRepository,
-    clean_postcard_translations,
-    translation_view,
-)
-from app.push import push_credentials, run_push_delivery
-from app.rate_limits import IP_LIMITS, RateLimiter, client_ip_limit
-from app.repositories import (
+from app.core.rate_limits import IP_LIMITS, RateLimiter, client_ip_limit
+from app.db.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation, Postcard, Report
+from app.db.repositories import (
     HomeRepository,
     MatchDetailRow,
     NotificationPreferenceRepository,
@@ -106,6 +89,22 @@ from app.repositories import (
     ReportRepository,
     SafetyRepository,
     UserRepository,
+)
+from app.matching.explanations import MatchExplanationJobRepository
+from app.matching.jobs import PhotoEmbeddingJobRepository, label_ko, orchestrate_match
+from app.notifications.push import push_credentials, run_push_delivery
+from app.photos.embeddings import PhotoEmbeddingData
+from app.photos.storage import (
+    PhotoStorage,
+    S3PhotoStorage,
+    SignedUrlCache,
+    UnconfiguredPhotoStorage,
+)
+from app.photos.upload import process_photo, variant_storage_key
+from app.postcards.translations import (
+    PostcardTranslationJobRepository,
+    clean_postcard_translations,
+    translation_view,
 )
 from app.schemas import (
     ApiResponse,
@@ -177,12 +176,13 @@ from app.schemas import (
     ViewedMatchData,
     WithdrawRequest,
 )
-from app.token_store import (
-    InMemoryRefreshTokenStore,
-    RedisRefreshTokenStore,
-    RefreshTokenStore,
+from app.users.nickname import (
+    NICKNAME_MAX_LENGTH,
+    NICKNAME_MIN_LENGTH,
+    NICKNAME_RULE_DESCRIPTION,
+    nickname_characters_allowed,
+    normalize_nickname,
 )
-from app.tokens import TokenClaims, TokenService
 
 
 class HealthDependency(Protocol):

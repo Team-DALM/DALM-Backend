@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, Mock
 
 from PIL import Image
 
-from app.photo_purge import purge_next_photo
-from app.photo_storage import SignedUrlCache
-from app.photo_upload import process_photo, variant_storage_key
+from app.photos.purge import purge_next_photo
+from app.photos.storage import SignedUrlCache
+from app.photos.upload import process_photo, variant_storage_key
 from tests.test_photo_upload import FakeRepository, FakeStorage, auth, image_bytes, make_client
 
 PHOTO_ID = "22222222-2222-2222-2222-222222222222"
@@ -52,7 +52,7 @@ def test_upload_stores_variants_and_records_them():
 
 
 def test_upload_removes_every_object_when_database_write_fails():
-    from app.errors import ApiError
+    from app.core.errors import ApiError
 
     repository = FakeRepository()
     repository.failure = ApiError(409, "DUPLICATE_PHOTO", "이미 등록한 사진입니다.")

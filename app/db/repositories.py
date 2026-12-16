@@ -12,9 +12,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.errors import ApiError
-from app.i18n import REJECTION_MESSAGES as I18N_REJECTION_MESSAGES
-from app.models import (
+from app.core.errors import ApiError
+from app.core.i18n import REJECTION_MESSAGES as I18N_REJECTION_MESSAGES
+from app.db.models import (
     Block,
     DeviceToken,
     Match,
@@ -32,8 +32,8 @@ from app.models import (
     User,
     UserTerm,
 )
-from app.notifications import TEMPLATES
-from app.postcard_content import validate_postcard_content
+from app.notifications.templates import TEMPLATES
+from app.postcards.content import validate_postcard_content
 
 
 def _visible_match_filters(user_id, partner, partner_photo):
@@ -1793,7 +1793,7 @@ class HomeRepository:
         return result.scalar_one_or_none()
 
 
-# 한국어 원문은 app.i18n 한 곳에서 관리한다(응답 때 요청 언어로 바꿈).
+# 한국어 원문은 app.core.i18n 한 곳에서 관리한다(응답 때 요청 언어로 바꿈).
 REJECTION_MESSAGES = {code: texts["ko"] for code, texts in I18N_REJECTION_MESSAGES.items()}
 
 

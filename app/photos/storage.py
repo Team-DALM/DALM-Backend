@@ -8,7 +8,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from app.errors import ApiError
+from app.core.errors import ApiError
 
 # 저장 경로마다 내용이 바뀌지 않으므로(덮어쓰기 금지) 오래 캐시해도 된다. 비공개 사진이라 private.
 OBJECT_CACHE_CONTROL = "private, max-age=31536000, immutable"

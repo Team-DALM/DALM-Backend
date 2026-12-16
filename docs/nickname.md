@@ -22,7 +22,7 @@
 ## 제안: 서버가 닉네임을 정해 주는 안 (설계 초안, 구현 안 함)
 
 - `POST /v1/users/onboarding`에서 `nickname`을 선택 필드로 바꾼다. 없으면 서버가 요청 언어(Accept-Language: ko·en·ja)의 단어 목록으로 이름을 고른다.
-- 단어 목록은 앱과 같은 언어별 40×40을 서버 `app/nickname_words.py`에 둔다(형식: ko 붙여 씀, en 공백, ja 'の').
+- 단어 목록은 앱과 같은 언어별 40×40을 서버 `app/users/nickname_words.py`에 둔다(형식: ko 붙여 씀, en 공백, ja 'の').
 - 고르는 법: 무작위 조합을 최대 N(예: 8)번 시도 → `INSERT ... ON CONFLICT DO NOTHING`처럼 유니크 제약으로 확정 → 모두 차면 두 자리 숫자 접미사(앱과 같은 형식). 한 트랜잭션 안에서 savepoint로 재시도하므로 409가 앱까지 가지 않는다.
 - 응답은 지금처럼 `UserProfile`이고 `nickname`에 정해진 이름이 들어 있다. 앱은 그 값을 그대로 보여 준다.
 - 옛 앱은 계속 `nickname`을 보내므로 지금 동작 그대로다.

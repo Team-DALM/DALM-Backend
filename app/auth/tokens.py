@@ -5,10 +5,10 @@ from uuid import uuid4
 import jwt
 from jwt import ExpiredSignatureError, InvalidTokenError
 
-from app.config import Settings
-from app.errors import ApiError
+from app.auth.token_store import RefreshTokenStore
+from app.core.config import Settings
+from app.core.errors import ApiError
 from app.schemas import TokenPair
-from app.token_store import RefreshTokenStore
 
 AUTHENTICATION_FAILED = ApiError(
     401,

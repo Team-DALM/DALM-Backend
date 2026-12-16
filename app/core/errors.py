@@ -5,7 +5,7 @@ from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.i18n import error_message, resolve_locale
+from app.core.i18n import error_message, resolve_locale
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ class ApiError(Exception):
         self.code = code
         self.message = message
         self.headers = headers
-        # 문구에 들어가는 값. 영어·일본어 문구(app.i18n.ERROR_TEMPLATES)를 만들 때 쓴다.
+        # 문구에 들어가는 값. 영어·일본어 문구(app.core.i18n.ERROR_TEMPLATES)를 만들 때 쓴다.
         self.params = params
 
 

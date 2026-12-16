@@ -9,11 +9,11 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ApiError
-from app.match_ranking import FeatureScores, MatchCandidate, rank_candidates
-from app.matching import SqlMatchFinalizationStore, finalize_match
-from app.models import MatchParticipant, Photo, PhotoEmbedding, PhotoEmbeddingJob
-from app.photo_embeddings import EmbeddingCandidate, PhotoEmbeddingData, SqlPhotoEmbeddingStore
+from app.core.errors import ApiError
+from app.db.models import MatchParticipant, Photo, PhotoEmbedding, PhotoEmbeddingJob
+from app.matching.ranking import FeatureScores, MatchCandidate, rank_candidates
+from app.matching.service import SqlMatchFinalizationStore, finalize_match
+from app.photos.embeddings import EmbeddingCandidate, PhotoEmbeddingData, SqlPhotoEmbeddingStore
 
 # AI 파트가 관리하는 후보 점수(DALM-AI packages/dalm-scoring). 가중치·기준·설명 문장이 들어 있다.
 AI_SCORER = load_scorer()

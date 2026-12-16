@@ -8,7 +8,7 @@ import socket
 
 import httpx
 
-from app.ai_validation_worker import (
+from app.workers.validation import (
     HttpValidationBackend,
     create_mock_validation_provider,
     run_validation_once,

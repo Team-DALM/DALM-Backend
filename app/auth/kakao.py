@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from app.errors import ApiError
+from app.core.errors import ApiError
 
 
 @dataclass(frozen=True, slots=True)

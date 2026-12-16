@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ApiError
-from app.models import Photo, PhotoEmbedding, PhotoEmbeddingJob, PhotoValidation
-from app.photo_storage import PhotoStorage
+from app.core.errors import ApiError
+from app.db.models import Photo, PhotoEmbedding, PhotoEmbeddingJob, PhotoValidation
+from app.photos.storage import PhotoStorage
 
 logger = logging.getLogger(__name__)
 

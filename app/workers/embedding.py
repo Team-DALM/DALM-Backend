@@ -4,8 +4,8 @@ from uuid import UUID
 
 import httpx
 
-from app.ai_validation_worker import DownloadedImage, ValidationProviderError
-from app.photo_embeddings import PhotoEmbeddingData, PhotoEmbeddingProvider
+from app.photos.embeddings import PhotoEmbeddingData, PhotoEmbeddingProvider
+from app.workers.validation import DownloadedImage, ValidationProviderError
 
 
 @dataclass(frozen=True, slots=True)

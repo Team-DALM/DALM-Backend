@@ -1,8 +1,8 @@
 from fastapi.testclient import TestClient
 from redis.exceptions import RedisError
 
-from app.config import Settings
-from app.dependencies import get_auth_service
+from app.api.dependencies import get_auth_service
+from app.core.config import Settings
 from app.main import create_app
 
 

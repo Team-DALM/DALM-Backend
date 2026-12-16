@@ -5,8 +5,8 @@ from uuid import UUID
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Notification, Photo
-from app.notifications import TEMPLATES
+from app.db.models import Notification, Photo
+from app.notifications.templates import TEMPLATES
 
 
 class ExpirationStore(Protocol):

@@ -4,10 +4,10 @@ from uuid import UUID
 
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.dependencies import get_notification_preference_repository
+from app.api.dependencies import get_notification_preference_repository
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
 from app.main import create_app
-from app.token_store import InMemoryRefreshTokenStore
 
 SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-preference-tests")
 USER_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -137,7 +137,7 @@ def test_empty_settings_patch_is_rejected():
 def test_quiet_hours_resume_next_morning():
     from datetime import UTC, datetime
 
-    from app.push import quiet_hours_end
+    from app.notifications.push import quiet_hours_end
 
     # 23:00, 07:59 and 08:00 in Seoul.
     start = datetime(2026, 12, 7, 14, tzinfo=UTC)

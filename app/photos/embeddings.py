@@ -11,8 +11,8 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ApiError
-from app.models import Block, Photo, PhotoEmbedding, User
+from app.core.errors import ApiError
+from app.db.models import Block, Photo, PhotoEmbedding, User
 
 
 @dataclass(frozen=True, slots=True)

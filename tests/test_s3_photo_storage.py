@@ -4,8 +4,8 @@ from unittest.mock import Mock
 import pytest
 from botocore.exceptions import ClientError, NoCredentialsError
 
-from app.errors import ApiError
-from app.photo_storage import S3PhotoStorage
+from app.core.errors import ApiError
+from app.photos.storage import S3PhotoStorage
 
 
 def make_storage():

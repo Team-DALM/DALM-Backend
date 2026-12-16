@@ -8,12 +8,12 @@ from uuid import UUID
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.config import Settings
-from app.dependencies import get_home_repository
-from app.errors import ApiError
+from app.api.dependencies import get_home_repository
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
+from app.core.errors import ApiError
 from app.main import create_app
-from app.photo_upload import process_photo
-from app.token_store import InMemoryRefreshTokenStore
+from app.photos.upload import process_photo
 
 USER_ID = UUID("11111111-1111-1111-1111-111111111111")
 SETTINGS = Settings(

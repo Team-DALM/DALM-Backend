@@ -11,10 +11,10 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.models import DeviceToken
-from app.notifications import TEMPLATES
-from app.push import deliver_next
-from app.repositories import NotificationPreferenceRepository
+from app.db.models import DeviceToken
+from app.db.repositories import NotificationPreferenceRepository
+from app.notifications.push import deliver_next
+from app.notifications.templates import TEMPLATES
 from app.schemas import DeviceTokenRequest
 from tests.test_notification_preferences import USER_ID, make_client
 

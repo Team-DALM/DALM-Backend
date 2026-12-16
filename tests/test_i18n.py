@@ -8,8 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.embedding_jobs import AI_LABEL_KO
-from app.i18n import (
+from app.core.i18n import (
     DISPLAY_TEXTS,
     ERROR_MESSAGES,
     ERROR_TEMPLATES,
@@ -22,9 +21,10 @@ from app.i18n import (
     parse_accept_language,
     pick_text,
 )
-from app.notifications import TEMPLATES
-from app.push import push_text
-from app.repositories import MatchCardRow, MatchDetailRow
+from app.db.repositories import MatchCardRow, MatchDetailRow
+from app.matching.jobs import AI_LABEL_KO
+from app.notifications.push import push_text
+from app.notifications.templates import TEMPLATES
 from app.schemas import PhotoValidationResultRequest
 from tests.test_home_apis import FakeHomeRepository, auth, make_client, photo
 from tests.test_notifications import FakeNotificationRepository
@@ -147,8 +147,8 @@ def test_validation_error_and_success_responses_carry_content_language():
 
 
 def test_formatted_error_uses_params():
-    from app.errors import ApiError
-    from app.i18n import error_message
+    from app.core.errors import ApiError
+    from app.core.i18n import error_message
 
     error = ApiError(413, "IMAGE_TOO_LARGE", "사진 파일은 30 MiB 이하여야 합니다. 크기를 줄여 다시 등록해 주세요.",
                      params={"limit": "30 MiB"})
@@ -307,7 +307,7 @@ def _internal_client(monkeypatch, repository_class):
     from fastapi.testclient import TestClient
 
     from app import main
-    from app.dependencies import get_session
+    from app.api.dependencies import get_session
     from tests.test_home_apis import TEST_SETTINGS, FakeDependency
 
     monkeypatch.setattr(main, repository_class.__name__.removeprefix("Fake"), repository_class)
@@ -399,7 +399,7 @@ def test_match_explanation_result_accepts_translations(monkeypatch):
 
 
 def test_match_explanation_repository_stores_translations_only_for_vlm():
-    from app.match_explanations import MatchExplanationJobRepository
+    from app.matching.explanations import MatchExplanationJobRepository
     from tests.test_match_explanations import _job, _Result, _Session
 
     for source, expected in (("VLM", {"en": "Sky"}), ("TEMPLATE", None)):

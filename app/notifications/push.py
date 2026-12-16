@@ -10,9 +10,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import exists, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.database import Database
-from app.i18n import normalize_locale, notification_text
-from app.models import DeviceToken, Notification, NotificationSetting, Photo, User
+from app.core.database import Database
+from app.core.i18n import normalize_locale, notification_text
+from app.db.models import DeviceToken, Notification, NotificationSetting, Photo, User
 
 SEOUL = ZoneInfo("Asia/Seoul")
 logger = logging.getLogger(__name__)

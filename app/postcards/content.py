@@ -3,7 +3,7 @@
 import re
 import unicodedata
 
-from app.errors import ApiError
+from app.core.errors import ApiError
 
 # Keep common legitimate words such as "시발점" valid and avoid substring
 # checks for English words that also appear inside ordinary vocabulary.

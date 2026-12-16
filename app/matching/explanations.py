@@ -12,8 +12,8 @@ from uuid import UUID
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ApiError
-from app.models import Match, MatchExplanationJob, MatchParticipant, Photo, PhotoEmbedding
+from app.core.errors import ApiError
+from app.db.models import Match, MatchExplanationJob, MatchParticipant, Photo, PhotoEmbedding
 
 
 class MatchExplanationJobRepository:

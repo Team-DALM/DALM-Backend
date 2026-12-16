@@ -6,8 +6,8 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ApiError
-from app.models import (
+from app.core.errors import ApiError
+from app.db.models import (
     Block,
     Match,
     MatchExplanationJob,
@@ -16,7 +16,7 @@ from app.models import (
     Photo,
     User,
 )
-from app.notifications import TEMPLATES
+from app.notifications.templates import TEMPLATES
 
 
 class MatchFinalizationStore(Protocol):

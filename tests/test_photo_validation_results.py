@@ -4,10 +4,10 @@ from uuid import UUID
 
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.dependencies import get_photo_validation_repository
+from app.api.dependencies import get_photo_validation_repository
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
 from app.main import create_app
-from app.token_store import InMemoryRefreshTokenStore
 
 JOB_ID = UUID("11111111-1111-1111-1111-111111111111")
 PHOTO_ID = UUID("22222222-2222-2222-2222-222222222222")

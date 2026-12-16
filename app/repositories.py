@@ -117,6 +117,17 @@ class UserRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def count_by_status(self) -> dict[str, int]:
+        result = await self._session.execute(
+            select(
+                func.count().label("total"),
+                func.count().filter(User.status == "ACTIVE").label("active"),
+                func.count().filter(User.status == "RESTRICTED").label("restricted"),
+                func.count().filter(User.status == "WITHDRAWN").label("withdrawn"),
+            ).select_from(User)
+        )
+        return dict(result.mappings().one())
+
     async def get_by_kakao_id(self, kakao_id: str) -> User | None:
         result = await self._session.execute(select(User).where(User.kakao_id == kakao_id))
         return result.scalar_one_or_none()

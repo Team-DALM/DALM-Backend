@@ -88,6 +88,13 @@ class UserStats(BaseModel):
     received_postcard_count: int = Field(default=0, ge=0, description="받은 엽서함에 표시되는 전체 엽서 수")
 
 
+class UserCount(BaseModel):
+    total: int = Field(ge=0, description="탈퇴 계정을 포함한 전체 가입 계정 수")
+    active: int = Field(ge=0, description="활성 계정 수")
+    restricted: int = Field(ge=0, description="제한 계정 수")
+    withdrawn: int = Field(ge=0, description="탈퇴 계정 수")
+
+
 class UserProfile(BaseModel):
     """사용자 프로필."""
 

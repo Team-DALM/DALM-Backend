@@ -22,6 +22,38 @@
 
 프로필 이미지 등록·삭제는 현재 `PROFILE_IMAGE_STORAGE_NOT_CONFIGURED`를 반환합니다.
 
+## 폴더 구조
+
+```text
+app/
+  main.py            앱 조립: 설정·외부 연결 생성, 미들웨어, 예외 처리, 라우터 등록
+  schemas.py         요청·응답 스키마(OpenAPI 문서의 원본)
+  api/
+    dependencies.py  DB 세션, 저장소, 인증 같은 FastAPI 의존성
+    common.py        라우터 공용 의존성(설정, 빈도 제한, 내부 키 확인)과 커서·응답 도우미
+    routes/          화면·기능별 라우터(auth, users, home, photos, moments, matches,
+                     postcards, notifications, reports, blocks, moderation, worker_jobs,
+                     admin, system)
+  core/              설정, DB·Redis 연결, 오류 형식, 다국어 문구, 빈도 제한
+  auth/              카카오·Apple 로그인, JWT, Refresh Token 저장소
+  db/                SQLAlchemy 모델과 저장소(쿼리)
+  photos/            사진 저장소(S3), 업로드 처리, 임베딩, 탐색 만료, 삭제 정리
+  matching/          임베딩 작업과 매칭, 후보 점수, 매칭 설명 작업
+  postcards/         엽서 내용 검사와 번역 작업
+  notifications/     알림 문구와 FCM 푸시 발송
+  users/             닉네임 규칙
+  workers/           로컬 검증용 모의 AI 워커(scripts/run_photo_*_worker.py가 사용)
+alembic/             DB 마이그레이션
+scripts/             사진 유지보수, 축소본 백필, 모의 워커 실행 스크립트
+deploy/aws/          운영 Compose, Caddy, 자동 배포·백업 스크립트
+docs/                API·사진 전달·닉네임 문서와 통합 명세
+tests/
+```
+
+새 API는 `app/api/routes/`에서 같은 화면의 라우터에 넣고, 라우터 파일을 새로 만들면
+`app/main.py`의 `include_router` 목록에 더합니다. 라우터는 설정이나 공용 객체를 직접
+만들지 않고 `app/api/common.py`·`app/api/dependencies.py`의 의존성으로 받습니다.
+
 ## 로컬 개발
 
 Python 3.11 이상, Git, Docker Compose를 사용합니다. 로컬 Compose는 PostgreSQL 16과 pgvector, Redis 7을 구성합니다. 의존성과 개발 도구는 [pyproject.toml](pyproject.toml)에 정의되어 있습니다.

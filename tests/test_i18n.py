@@ -308,14 +308,17 @@ def _internal_client(monkeypatch, repository_class):
 
     from app import main
     from app.api.dependencies import get_session
+    from app.api.routes import worker_jobs
     from tests.test_home_apis import TEST_SETTINGS, FakeDependency
 
-    monkeypatch.setattr(main, repository_class.__name__.removeprefix("Fake"), repository_class)
+    monkeypatch.setattr(
+        worker_jobs, repository_class.__name__.removeprefix("Fake"), repository_class
+    )
 
     async def no_match(session, photo_id):
         return None
 
-    monkeypatch.setattr(main, "orchestrate_match", no_match)
+    monkeypatch.setattr(worker_jobs, "orchestrate_match", no_match)
     app = main.create_app(
         replace(TEST_SETTINGS, internal_api_key="internal"),
         database=FakeDependency(), cache=FakeDependency(),

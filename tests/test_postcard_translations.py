@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app import main
 from app.api.dependencies import get_session
+from app.api.routes import worker_jobs
 from app.core.errors import ApiError
 from app.db.models import Notification, Postcard, PostcardTranslationJob
 from app.db.repositories import PostcardRepository, PostcardRow
@@ -322,7 +323,7 @@ class FakeJobRepository:
 
 
 def internal_client(monkeypatch):
-    monkeypatch.setattr(main, "PostcardTranslationJobRepository", FakeJobRepository)
+    monkeypatch.setattr(worker_jobs, "PostcardTranslationJobRepository", FakeJobRepository)
     app = main.create_app(
         replace(SETTINGS, internal_api_key="internal"),
         database=FakeDependency(), cache=FakeDependency(),

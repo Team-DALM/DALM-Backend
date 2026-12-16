@@ -27,6 +27,7 @@ class Settings:
     photo_signed_url_ttl_seconds: int = 900
     photo_signed_url_reuse_seconds: int = 300
     internal_api_key: str | None = None
+    user_stats_api_key: str | None = None
     moderation_api_key: str | None = None
     moderation_operator_keys: tuple[tuple[str, str], ...] = ()
     mock_validation_on_upload: bool = False
@@ -77,6 +78,7 @@ class Settings:
             photo_signed_url_reuse_seconds=int(
                 os.getenv("DALM_PHOTO_SIGNED_URL_REUSE_SECONDS", "300")
             ),
+            user_stats_api_key=os.getenv("DALM_USER_STATS_API_KEY", "").strip() or None,
             internal_api_key=os.getenv("DALM_INTERNAL_API_KEY", "").strip() or None,
             moderation_api_key=os.getenv("DALM_MODERATION_API_KEY", "").strip() or None,
             moderation_operator_keys=tuple(operator_keys.items()),

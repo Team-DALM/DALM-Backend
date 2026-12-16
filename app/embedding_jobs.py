@@ -187,7 +187,9 @@ async def orchestrate_match(session: AsyncSession, photo_id: UUID) -> UUID | Non
         return None
     source_data = _data(source)
     try:
-        candidates = await SqlPhotoEmbeddingStore(session).list_candidates(photo_id)
+        candidates = await SqlPhotoEmbeddingStore(session).list_candidates(
+            photo_id, source_embedding=source_data
+        )
     except ApiError as exc:
         if exc.code != "PHOTO_NOT_SEARCHING":
             raise

@@ -69,10 +69,11 @@ def test_candidate_query_enforces_seven_day_active_unblocked_policy():
     query = build_candidate_query(
         uuid4(),
         uuid4(),
+        source_embedding=_embedding(),
         now=datetime(2026, 9, 18, tzinfo=UTC),
         limit=25,
     )
-    sql = str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    sql = _sql(query)
 
     assert "JOIN photo_embeddings" in sql
     assert "photos.status = 'SEARCHING'" in sql
@@ -81,6 +82,53 @@ def test_candidate_query_enforces_seven_day_active_unblocked_policy():
     assert "NOT (EXISTS" in sql
     assert "blocks.blocker_id" in sql
     assert "LIMIT 25" in sql
+
+
+def test_candidate_query_takes_nearest_scene_vectors_of_same_model():
+    query = build_candidate_query(
+        uuid4(),
+        uuid4(),
+        source_embedding=_embedding(scene=(0.6, 0.8, 0.0), model_name="parallel-encoder"),
+        now=datetime(2026, 9, 18, tzinfo=UTC),
+        limit=50,
+    )
+    sql = _sql(query)
+    order_by = sql.split("ORDER BY", 1)[1]
+
+    # 등록순이 아니라 scene 코사인 거리가 가까운 순으로 자르고, 등록순은 동점일 때만 쓴다
+    assert order_by.index("photo_embeddings.scene_vector <=>") < order_by.index(
+        "photos.registered_at ASC"
+    )
+    assert "photo_embeddings.model_name = 'parallel-encoder'" in sql
+    assert "vector_dims(photo_embeddings.scene_vector) = 3" in sql
+    assert "LIMIT 50" in sql
+
+
+def _embedding(*, scene=(0.1, 0.2), model_name="dalm-mock-embedding") -> PhotoEmbeddingData:
+    return PhotoEmbeddingData(
+        scene=scene,
+        object_action=(0.2,),
+        composition=(0.3,),
+        color=(0.4,),
+        mood=(0.5,),
+        labels={},
+        model_name=model_name,
+        model_version="1",
+    )
+
+
+def _sql(query) -> str:
+    # pgvector 값은 literal_binds로 그릴 수 없어 벡터는 바인드 파라미터로 남기고 나머지만 채운다
+    compiled = query.compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+    for name, value in compiled.params.items():
+        if isinstance(value, str):
+            sql = sql.replace(f"%({name})s", f"'{value}'")
+        elif isinstance(value, datetime):
+            sql = sql.replace(f"%({name})s", f"'{value.isoformat(sep=' ')}")
+        elif isinstance(value, int):
+            sql = sql.replace(f"%({name})s", str(value))
+    return sql
 
 
 def _vectors(embedding: PhotoEmbeddingData):

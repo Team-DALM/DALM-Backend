@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -128,6 +128,7 @@ class SqlPhotoEmbeddingStore:
         self,
         source_photo_id: UUID,
         *,
+        source_embedding: PhotoEmbeddingData,
         now: datetime | None = None,
         limit: int = 100,
     ) -> list[EmbeddingCandidate]:
@@ -154,6 +155,7 @@ class SqlPhotoEmbeddingStore:
                 build_candidate_query(
                     source_photo_id,
                     source.user_id,
+                    source_embedding=source_embedding,
                     now=effective_now,
                     limit=limit,
                 )
@@ -174,9 +176,18 @@ def build_candidate_query(
     source_photo_id: UUID,
     source_user_id: UUID,
     *,
+    source_embedding: PhotoEmbeddingData,
     now: datetime,
     limit: int,
 ):
+    """매칭 후보: 정책(7일·탐색 중·차단 아님 등)을 통과한 사진 중 scene 벡터가 가장 가까운 limit장.
+
+    재정렬 점수(dalm_scoring)는 scene 가중치가 0.9이고, AI 가중치 학습도 "scene 상위 후보를 다시 줄 세운다"는
+    가정으로 했다. 등록순으로 자르면 대기 사진이 limit장을 넘을 때 가장 닮은 사진이 비교 대상에서 빠진다.
+    벡터 차원이 다르면 pgvector 거리 계산이 실패하므로 같은 모델·같은 차원의 벡터끼리만 비교한다.
+    """
+    scene = list(source_embedding.scene)
+    scene_distance = PhotoEmbedding.scene_vector.cosine_distance(scene)
     blocked = exists(
         select(Block.blocker_id).where(
             or_(
@@ -199,8 +210,10 @@ def build_candidate_query(
             Photo.search_expires_at.is_not(None),
             Photo.search_expires_at > now,
             ~blocked,
+            PhotoEmbedding.model_name == source_embedding.model_name,
+            func.vector_dims(PhotoEmbedding.scene_vector) == len(scene),
         )
-        .order_by(Photo.registered_at.asc(), Photo.id.asc())
+        .order_by(scene_distance.asc(), Photo.registered_at.asc(), Photo.id.asc())
         .limit(limit)
     )
 

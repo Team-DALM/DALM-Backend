@@ -117,16 +117,45 @@ class UserRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def count_by_status(self) -> dict[str, int]:
+    async def dashboard_stats(self) -> dict[str, object]:
+        midnight = datetime.now(ZoneInfo("Asia/Seoul")).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        first_day = midnight - timedelta(days=13)
+        daily_counts = [
+            func.count().filter(
+                User.created_at >= first_day + timedelta(days=i),
+                User.created_at < first_day + timedelta(days=i + 1),
+            ).label(f"day_{i}")
+            for i in range(14)
+        ]
+        activity = []
+        for name, timestamp in (
+            ("photos", Photo.registered_at),
+            ("matches", Match.matched_at),
+            ("postcards", Postcard.sent_at),
+        ):
+            activity.append(select(
+                func.count().label(name),
+                func.count().filter(timestamp >= midnight).label(f"{name}_today"),
+            ).select_from(timestamp.class_).cte(name + "_counts"))
         result = await self._session.execute(
             select(
                 func.count().label("total"),
                 func.count().filter(User.status == "ACTIVE").label("active"),
                 func.count().filter(User.status == "RESTRICTED").label("restricted"),
                 func.count().filter(User.status == "WITHDRAWN").label("withdrawn"),
+                *daily_counts,
+                *(select(column).scalar_subquery().label(column.name)
+                  for counts in activity for column in counts.c),
             ).select_from(User)
         )
-        return dict(result.mappings().one())
+        stats = dict(result.mappings().one())
+        stats["daily"] = [
+            {"date": first_day.date() + timedelta(days=i), "count": stats.pop(f"day_{i}")}
+            for i in range(14)
+        ]
+        return stats
 
     async def get_by_kakao_id(self, kakao_id: str) -> User | None:
         result = await self._session.execute(select(User).where(User.kakao_id == kakao_id))

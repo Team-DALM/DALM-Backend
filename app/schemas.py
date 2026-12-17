@@ -88,7 +88,19 @@ class UserStats(BaseModel):
     received_postcard_count: int = Field(default=0, ge=0, description="받은 엽서함에 표시되는 전체 엽서 수")
 
 
+class DailySignups(BaseModel):
+    date: Date = Field(description="한국 기준 가입일")
+    count: int = Field(ge=0, description="신규 가입자 수")
+
+
 class UserCount(BaseModel):
+    daily: list[DailySignups] = Field(description="한국 시간 기준 오늘까지 14일간 신규 가입")
+    photos: int = Field(ge=0, description="누적 사진 업로드 건수")
+    photos_today: int = Field(ge=0, description="오늘 사진 업로드 건수")
+    matches: int = Field(ge=0, description="누적 매칭 건수")
+    matches_today: int = Field(ge=0, description="오늘 매칭 건수")
+    postcards: int = Field(ge=0, description="누적 엽서 발송 건수")
+    postcards_today: int = Field(ge=0, description="오늘 엽서 발송 건수")
     total: int = Field(ge=0, description="탈퇴 계정을 포함한 전체 가입 계정 수")
     active: int = Field(ge=0, description="활성 계정 수")
     restricted: int = Field(ge=0, description="제한 계정 수")

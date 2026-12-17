@@ -3,10 +3,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.config import Settings
-from app.errors import ApiError
+from app.core.config import Settings
+from app.core.errors import ApiError
 from app.main import create_app
-from app.photo_storage import UnconfiguredPhotoStorage
+from app.photos.storage import UnconfiguredPhotoStorage
 
 
 def test_retired_gcs_setting_does_not_enable_storage(monkeypatch):

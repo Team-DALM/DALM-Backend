@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import httpx
 
-from app.ai_validation_worker import (
+from app.workers.validation import (
     DownloadedImage,
     HttpValidationBackend,
     MockPhotoValidationProvider,

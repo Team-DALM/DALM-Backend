@@ -3,11 +3,11 @@ import math
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from app.ai_embedding_worker import EmbeddingJob, run_embedding_once
-from app.ai_validation_worker import DownloadedImage
-from app.embedding_jobs import AI_SCORER, _explanation, rank_for_match, score_embeddings
-from app.match_ranking import FeatureScores
-from app.photo_embeddings import EmbeddingCandidate, MockPhotoEmbeddingProvider, PhotoEmbeddingData
+from app.matching.jobs import AI_SCORER, _explanation, rank_for_match, score_embeddings
+from app.matching.ranking import FeatureScores
+from app.photos.embeddings import EmbeddingCandidate, MockPhotoEmbeddingProvider, PhotoEmbeddingData
+from app.workers.embedding import EmbeddingJob, run_embedding_once
+from app.workers.validation import DownloadedImage
 
 
 class FakeBackend:

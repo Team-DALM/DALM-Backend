@@ -6,8 +6,8 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.apple import AppleClient
-from app.errors import ApiError
+from app.auth.apple import AppleClient
+from app.core.errors import ApiError
 
 CLIENT_ID = "com.dalm.app"
 ISSUER = "https://appleid.apple.com"

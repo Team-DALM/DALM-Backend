@@ -5,11 +5,11 @@ from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.dependencies import get_home_repository
+from app.api.dependencies import get_home_repository
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
+from app.db.repositories import MatchCardRow
 from app.main import create_app
-from app.repositories import MatchCardRow
-from app.token_store import InMemoryRefreshTokenStore
 
 TEST_SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-home")
 USER_ID = UUID("11111111-1111-1111-1111-111111111111")

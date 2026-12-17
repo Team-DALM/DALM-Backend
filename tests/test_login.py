@@ -2,13 +2,13 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from app.apple import AppleProfile
-from app.auth import AuthService
-from app.config import Settings
-from app.dependencies import get_auth_service
-from app.kakao import KakaoProfile
+from app.api.dependencies import get_auth_service
+from app.auth.apple import AppleProfile
+from app.auth.kakao import KakaoProfile
+from app.auth.service import AuthService
+from app.core.config import Settings
+from app.db.models import User, UserStatus
 from app.main import create_app
-from app.models import User, UserStatus
 
 TEST_SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-login")
 

@@ -5,8 +5,8 @@ import asyncio
 import os
 import socket
 
-from app.ai_embedding_worker import HttpEmbeddingBackend, run_embedding_once
-from app.photo_embeddings import MockPhotoEmbeddingProvider
+from app.photos.embeddings import MockPhotoEmbeddingProvider
+from app.workers.embedding import HttpEmbeddingBackend, run_embedding_once
 
 
 async def run(*, once: bool) -> None:

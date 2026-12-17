@@ -6,8 +6,8 @@ from uuid import uuid4
 
 import pytest
 
-from app.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation
-from app.repositories import HomeRepository
+from app.db.models import Notification, Photo, PhotoEmbeddingJob, PhotoValidation
+from app.db.repositories import HomeRepository
 
 
 @pytest.mark.parametrize("mock_passed", [True, False])

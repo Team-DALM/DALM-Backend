@@ -5,9 +5,9 @@ from uuid import uuid4
 
 import pytest
 
-from app.errors import ApiError
-from app.matching import SqlMatchFinalizationStore, finalize_match
-from app.models import Notification
+from app.core.errors import ApiError
+from app.db.models import Notification
+from app.matching.service import SqlMatchFinalizationStore, finalize_match
 
 
 class FakeStore:

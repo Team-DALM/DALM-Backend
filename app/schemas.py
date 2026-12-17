@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.i18n import rejection_message
+from app.core.i18n import rejection_message
 
 AI_TEXT_LOCALE_NOTE = (
     "Accept-Language가 en·ja이고 그 언어 문구가 저장돼 있으면 그 언어로, 없으면 한국어 원문으로 준다"

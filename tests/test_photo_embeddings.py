@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from app.photo_embeddings import (
+from app.photos.embeddings import (
     MockPhotoEmbeddingProvider,
     PhotoEmbeddingData,
     build_candidate_query,

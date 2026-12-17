@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from app.config import Settings
+from app.core.config import Settings
 from app.main import create_app
 
 TEST_SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-health")

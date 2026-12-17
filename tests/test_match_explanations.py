@@ -6,10 +6,10 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from app.errors import ApiError
-from app.match_explanations import MatchExplanationJobRepository
-from app.matching import SqlMatchFinalizationStore, finalize_match
-from app.models import MatchExplanationJob
+from app.core.errors import ApiError
+from app.db.models import MatchExplanationJob
+from app.matching.explanations import MatchExplanationJobRepository
+from app.matching.service import SqlMatchFinalizationStore, finalize_match
 from app.schemas import MatchExplanationResultRequest
 
 

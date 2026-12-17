@@ -7,8 +7,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from app.errors import ApiError
-from app.repositories import HomeRepository
+from app.core.errors import ApiError
+from app.db.repositories import HomeRepository
 
 
 @pytest.mark.parametrize("status", ["VALIDATING", "REJECTED", "SEARCHING", "EXPIRED"])
@@ -62,7 +62,7 @@ def test_stale_recovery_is_scoped_and_conditional():
 def test_terminal_validation_failure_stores_rejection_reason():
     from unittest.mock import Mock
 
-    from app.repositories import PhotoValidationRepository
+    from app.db.repositories import PhotoValidationRepository
 
     validation = SimpleNamespace(
         status="PROCESSING", worker_id="worker-1", attempt_count=3, photo_id=uuid4()

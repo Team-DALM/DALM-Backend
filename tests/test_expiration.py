@@ -4,8 +4,8 @@ from uuid import uuid4
 
 import pytest
 
-from app.expiration import SqlExpirationStore, expire_searching_photos
-from app.models import Notification
+from app.db.models import Notification
+from app.photos.expiration import SqlExpirationStore, expire_searching_photos
 
 
 class FakeStore:

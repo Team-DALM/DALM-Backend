@@ -8,12 +8,12 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.dependencies import get_postcard_repository
+from app.api.dependencies import get_postcard_repository
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
+from app.db.models import Notification, Postcard
+from app.db.repositories import PostcardRepository, PostcardRow
 from app.main import create_app
-from app.models import Notification, Postcard
-from app.repositories import PostcardRepository, PostcardRow
-from app.token_store import InMemoryRefreshTokenStore
 
 SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-postcard-tests")
 USER_ID = UUID("11111111-1111-1111-1111-111111111111")

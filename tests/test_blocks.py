@@ -4,12 +4,12 @@ from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.dependencies import get_safety_repository
-from app.errors import ApiError
+from app.api.dependencies import get_safety_repository
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
+from app.core.errors import ApiError
+from app.db.repositories import BlockedUserRow
 from app.main import create_app
-from app.repositories import BlockedUserRow
-from app.token_store import InMemoryRefreshTokenStore
 
 SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-block-tests")
 USER_ID = UUID("11111111-1111-1111-1111-111111111111")

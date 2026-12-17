@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.errors import ApiError
-from app.models import User
-from app.repositories import UserRepository
+from app.core.errors import ApiError
+from app.db.models import User
+from app.db.repositories import UserRepository
 from tests.test_users import USER_ID, auth, make_client
 
 TERMS = {"service_terms_agreed": "true", "privacy_policy_agreed": "true", "age_14_confirmed": "true"}

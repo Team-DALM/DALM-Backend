@@ -20,9 +20,9 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ApiError
-from app.models import Photo
-from app.photo_upload import build_variants_from_bytes, variant_storage_key
+from app.core.errors import ApiError
+from app.db.models import Photo
+from app.photos.upload import build_variants_from_bytes, variant_storage_key
 
 logger = logging.getLogger("backfill_photo_variants")
 
@@ -92,9 +92,9 @@ async def main() -> None:
                         help="원본 객체에도 Cache-Control을 붙인다")
     args = parser.parse_args()
 
-    from app.config import Settings
-    from app.database import Database
-    from app.photo_storage import S3PhotoStorage
+    from app.core.config import Settings
+    from app.core.database import Database
+    from app.photos.storage import S3PhotoStorage
 
     settings = Settings.from_env()
     if not settings.s3_bucket:

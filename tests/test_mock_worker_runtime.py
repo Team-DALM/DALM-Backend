@@ -5,7 +5,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import Settings
+from app.core.config import Settings
 from app.main import create_app
 from scripts import run_photo_validation_worker as worker
 from tests.test_home_apis import FakeDependency
@@ -43,7 +43,7 @@ def test_worker_retries_http_failure_and_closes_on_cancel(monkeypatch):
 
 
 def test_internal_key_secret_newline_is_normalized(monkeypatch):
-    from app.ai_validation_worker import HttpValidationBackend
+    from app.workers.validation import HttpValidationBackend
 
     monkeypatch.setenv("DALM_INTERNAL_API_KEY", "internal-test-key\n")
     assert Settings.from_env().internal_api_key == "internal-test-key"

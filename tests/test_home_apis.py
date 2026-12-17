@@ -11,11 +11,11 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.config import Settings
-from app.dependencies import get_home_repository, get_photo_storage
-from app.main import create_app
-from app.models import Block, Match, MatchParticipant, Photo, Postcard, Report
-from app.repositories import (
+from app.api.dependencies import get_home_repository, get_photo_storage
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
+from app.db.models import Block, Match, MatchParticipant, Photo, Postcard, Report
+from app.db.repositories import (
     HomeRepository,
     MatchCardRow,
     MatchDetailRow,
@@ -23,7 +23,7 @@ from app.repositories import (
     MomentRow,
     resolve_postcard_permission,
 )
-from app.token_store import InMemoryRefreshTokenStore
+from app.main import create_app
 
 TEST_SETTINGS = Settings(jwt_secret="test-secret-that-is-long-enough-for-home-apis")
 USER_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -65,7 +65,7 @@ class FakeHomeRepository:
         assert user_id == USER_ID
         item = self.photos.get(photo_id)
         if item is None:
-            from app.errors import ApiError
+            from app.core.errors import ApiError
 
             raise ApiError(404, "PHOTO_NOT_FOUND", "사진을 찾을 수 없습니다.")
         self.deleted_photo = photo_id

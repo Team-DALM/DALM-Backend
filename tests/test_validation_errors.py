@@ -1,8 +1,8 @@
 from fastapi.testclient import TestClient
 
-from app.config import Settings
+from app.auth.token_store import InMemoryRefreshTokenStore
+from app.core.config import Settings
 from app.main import create_app
-from app.token_store import InMemoryRefreshTokenStore
 
 
 class FakeDependency:

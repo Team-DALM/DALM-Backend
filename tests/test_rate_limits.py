@@ -4,10 +4,10 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.dependencies import get_auth_service
+from app.api.dependencies import get_auth_service
+from app.core.config import Settings
+from app.core.rate_limits import RateLimiter, client_ip_limit
 from app.main import create_app
-from app.rate_limits import RateLimiter, client_ip_limit
 
 
 class FakeDependency:

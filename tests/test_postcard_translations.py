@@ -10,15 +10,16 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app import main
-from app.dependencies import get_session
-from app.errors import ApiError
-from app.models import Notification, Postcard, PostcardTranslationJob
-from app.postcard_translations import (
+from app.api.dependencies import get_session
+from app.api.routes import worker_jobs
+from app.core.errors import ApiError
+from app.db.models import Notification, Postcard, PostcardTranslationJob
+from app.db.repositories import PostcardRepository, PostcardRow
+from app.postcards.translations import (
     PostcardTranslationJobRepository,
     clean_postcard_translations,
     translation_view,
 )
-from app.repositories import PostcardRepository, PostcardRow
 from app.schemas import PostcardTranslationResultRequest
 from tests.test_postcards import (
     SETTINGS,
@@ -322,7 +323,7 @@ class FakeJobRepository:
 
 
 def internal_client(monkeypatch):
-    monkeypatch.setattr(main, "PostcardTranslationJobRepository", FakeJobRepository)
+    monkeypatch.setattr(worker_jobs, "PostcardTranslationJobRepository", FakeJobRepository)
     app = main.create_app(
         replace(SETTINGS, internal_api_key="internal"),
         database=FakeDependency(), cache=FakeDependency(),

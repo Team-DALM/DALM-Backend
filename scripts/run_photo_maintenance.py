@@ -5,11 +5,11 @@ import logging
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.config import Settings
-from app.database import Database
-from app.expiration import SqlExpirationStore, expire_searching_photos
-from app.photo_purge import purge_next_photo
-from app.photo_storage import S3PhotoStorage, UnconfiguredPhotoStorage
+from app.core.config import Settings
+from app.core.database import Database
+from app.photos.expiration import SqlExpirationStore, expire_searching_photos
+from app.photos.purge import purge_next_photo
+from app.photos.storage import S3PhotoStorage, UnconfiguredPhotoStorage
 
 logger = logging.getLogger(__name__)
 

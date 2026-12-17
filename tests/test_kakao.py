@@ -3,8 +3,8 @@ import asyncio
 import httpx
 import pytest
 
-from app.errors import ApiError
-from app.kakao import KakaoClient
+from app.auth.kakao import KakaoClient
+from app.core.errors import ApiError
 
 
 def test_kakao_client_returns_profile() -> None:

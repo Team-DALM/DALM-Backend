@@ -24,7 +24,7 @@ user_stats_key = APIKeyHeader(
     response_model=ApiResponse[UserCount],
     tags=["Admin"],
     summary="가입자 수 조회",
-    description="전체 가입 계정 수와 활성·제한·탈퇴 계정 수를 조회합니다.",
+    description="계정 상태, 최근 14일 신규 가입, 사진·매칭·엽서의 누적 및 오늘 건수를 조회합니다.",
     responses={401: {"description": "통계 API 키 인증 실패"}},
 )
 async def get_user_count(
@@ -37,4 +37,4 @@ async def get_user_count(
     if not expected_key or not key or not hmac.compare_digest(key.encode(), expected_key.encode()):
         raise ApiError(401, "INVALID_USER_STATS_KEY", "통계 API 키 인증에 실패했습니다.")
     response.headers["Cache-Control"] = "no-store"
-    return ApiResponse(data=UserCount(**await repository.count_by_status()))
+    return ApiResponse(data=UserCount(**await repository.dashboard_stats()))
